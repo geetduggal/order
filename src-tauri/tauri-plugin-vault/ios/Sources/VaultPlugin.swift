@@ -2,6 +2,7 @@ import SwiftRs
 import Tauri
 import UIKit
 import UniformTypeIdentifiers
+import MobileCoreServices
 import WebKit
 
 // Args for openUrl — must be a top-level Decodable so the Tauri
@@ -45,8 +46,14 @@ class VaultPlugin: Plugin, UIDocumentPickerDelegate, UIDocumentInteractionContro
   @objc public func pickFolder(_ invoke: Invoke) throws {
     self.pickInvoke = invoke
     DispatchQueue.main.async {
-      let picker = UIDocumentPickerViewController(
-        forOpeningContentTypes: [UTType.folder], asCopy: false)
+      let picker: UIDocumentPickerViewController
+      if #available(iOS 14.0, *) {
+        picker = UIDocumentPickerViewController(
+          forOpeningContentTypes: [UTType.folder], asCopy: false)
+      } else {
+        picker = UIDocumentPickerViewController(
+          documentTypes: [kUTTypeFolder as String], in: .open)
+      }
       picker.delegate = self
       picker.allowsMultipleSelection = false
       picker.modalPresentationStyle = .fullScreen
