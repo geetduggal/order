@@ -146,7 +146,9 @@ function writeSidebarWidth(w: number): void {
 // dock stays hidden across reloads.
 const DOCK_HIDDEN_KEY = "order.dock.hidden";
 function readDockHidden(): boolean {
-  try { return localStorage.getItem(DOCK_HIDDEN_KEY) === "1"; } catch { return false; }
+  // Default HIDDEN now (messaging surface is the primary UI); the user can
+  // re-enable the dock with Cmd+Shift+B, which persists "0".
+  try { return localStorage.getItem(DOCK_HIDDEN_KEY) !== "0"; } catch { return true; }
 }
 function writeDockHidden(hidden: boolean): void {
   try { localStorage.setItem(DOCK_HIDDEN_KEY, hidden ? "1" : "0"); } catch { /* non-fatal */ }
@@ -6936,7 +6938,14 @@ export function CardGrid() {
             : isPinnedName(n.filename) ? "pinned"
             : /\.chat\.md$/i.test(n.filename) ? "chat"
             : isImagePath(n.filename) ? "image"
+            : (/\.html?$/i.test(n.filename) && !/\.sheet\.html$/i.test(n.filename)) ? "html"
             : "note";
+
+          // Area/category per folder (for the folder filter) + the distinct lists.
+          const folderTaxo = new Map<string, { area: string; category: string }>();
+          for (const f of notableFolders) folderTaxo.set(folderMatchKey(f.name), { area: f.area, category: f.category });
+          const areas = [...new Set(notableFolders.map((f) => f.area).filter(Boolean))].sort();
+          const categories = [...new Set(notableFolders.map((f) => f.category).filter(Boolean))].sort();
 
           // ---- Conversation list: notable folders with activity, recency order.
           const conversations: Conversation[] = foldersByRecency
@@ -6945,18 +6954,24 @@ export function CardGrid() {
               if (fnotes.length === 0) return null;
               const latest = fnotes.reduce((a, b) => ((b.mtime ?? 0) > (a.mtime ?? 0) ? b : a));
               const k = msgKind(latest);
+              const taxo = folderTaxo.get(folderMatchKey(f.name));
               return {
                 ref: f.name,
                 color: folderColor(f.name),
                 time: fmtTime(sortKeyOf(latest)),
                 preview: msgTitle(latest),
                 previewKind: k === "chat" ? "chat" : k === "image" ? "image" : "note",
+                area: taxo?.area ?? "",
+                category: taxo?.category ?? "",
               } as Conversation;
             })
             .filter((c): c is Conversation => c !== null);
 
           // ---- Thread for the open folder.
           const threadFolder = messagesFolder;
+          // Chat order: the cover (`! `) then pinned (`$ `) at the top, then the
+          // rest in ASCENDING time (oldest first) so the newest sits at the
+          // bottom like a chat (MessagesView auto-scrolls to the bottom).
           const threadNotes = threadFolder
             ? [...(byFolder.get(folderMatchKey(threadFolder)) ?? [])].sort((a, b) => {
                 const am = isMainDoc(a), bm = isMainDoc(b);
@@ -6965,9 +6980,9 @@ export function CardGrid() {
                 const ap = isPinnedName(a.filename), bp = isPinnedName(b.filename);
                 if (ap !== bp) return ap ? -1 : 1;
                 if (ap && bp) return a.filename.localeCompare(b.filename);
-                const sk = sortKeyOf(b).localeCompare(sortKeyOf(a));
+                const sk = sortKeyOf(a).localeCompare(sortKeyOf(b));
                 if (sk !== 0) return sk;
-                return (b.mtime ?? 0) - (a.mtime ?? 0);
+                return (a.mtime ?? 0) - (b.mtime ?? 0);
               })
             : [];
           const threadColor = threadFolder ? folderColor(threadFolder) : undefined;
@@ -6992,6 +7007,8 @@ export function CardGrid() {
               openFolder={messagesFolder}
               openFolderColor={threadColor}
               conversations={conversations}
+              areas={areas}
+              categories={categories}
               messages={messages}
               detailPath={messagesDetailPath}
               detailNode={detailNote ? cardNode(detailNote) : null}
@@ -7001,7 +7018,7 @@ export function CardGrid() {
               onOpenNote={(path) => setMessagesDetailPath(path)}
               onCloseDetail={() => setMessagesDetailPath(null)}
               onCompose={(text) => { void quickCapture({ text, open: false, folder: messagesFolder ?? undefined }); }}
-              onComposeImage={(file) => { void quickCapture({ imageFile: file, open: false, folder: messagesFolder ?? undefined }); }}
+              onComposeFile={(file) => { void quickCapture({ imageFile: file, open: false, folder: messagesFolder ?? undefined }); }}
               onSelectView={(v) => setView(v)}
             />
           );
