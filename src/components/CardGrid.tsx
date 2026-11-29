@@ -144,7 +144,7 @@ function writeSidebarWidth(w: number): void {
 
 // Bottom dock visibility — toggled with Cmd+Shift+H, persisted so a hidden
 // dock stays hidden across reloads.
-const DOCK_HIDDEN_KEY = "order.dock.hidden";
+const DOCK_HIDDEN_KEY = "order.dock.hidden.v2";
 function readDockHidden(): boolean {
   // Default HIDDEN now (messaging surface is the primary UI); the user can
   // re-enable the dock with Cmd+Shift+B, which persists "0".
@@ -3008,15 +3008,18 @@ export function CardGrid() {
     return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
   };
 
-  // Frontier quick-capture: create a dated note OR image directly in the
-  // Frontier folder (the inbox), stamped at the nearest half-hour of capture.
-  // Text → a `YYYY-MM-DD HHMM Title.md` event; image → a `YYYY-MM-DD HHMM
-  // Name.ext` first-class dated media file (now a calendar entry too, see
-  // buildSpacetime). `open` optionally lands you in the new note. Returns the
-  // created path (or null).
+  // Frontier quick-capture: create a dated note OR media file directly in a
+  // folder, stamped at the EXACT capture time with seconds (a point event, not
+  // a range). Text → `YYYY-MM-DD HHMM SS Title.md`; media → `YYYY-MM-DD HHMM SS
+  // Name.ext`. The calendar renders a default 30-min interval for a point event.
+  // The seconds give each capture a unique, chronological filename. `open`
+  // optionally lands you in the new note. Returns the created path (or null).
   const quickCapture = useCallback(async (input: { text?: string; imageFile?: File; open: boolean; folder?: string }): Promise<string | null> => {
+    const now = new Date();
     const date = isoDate();
-    const time = nearestHalfHour();
+    const time = isoTime();                 // exact HH:MM
+    const seconds = now.getSeconds();       // 0-59
+    const hhmmss = `${time.replace(":", "")} ${String(seconds).padStart(2, "0")}`;
     // Default destination (messaging model): an explicit folder, else the open
     // thread, else the most-recently-modified folder, else Frontier / home.
     const folderRef = input.folder
@@ -3033,7 +3036,7 @@ export function CardGrid() {
         const orig = input.imageFile.name || "Image.png";
         const ext = (orig.match(/\.[a-z0-9]+$/i)?.[0] || ".png").toLowerCase();
         const stem = orig.replace(/\.[a-z0-9]+$/i, "").replace(/[\\/:*?"<>|]/g, "-").trim() || "Image";
-        const base = `${date} ${time.replace(":", "")} ${stem}${ext}`;
+        const base = `${date} ${hhmmss} ${stem}${ext}`;
         const rel = dirRel ? `${dirRel}/${base}` : base;
         const bytes = new Uint8Array(await input.imageFile.arrayBuffer());
         await vaultFs.writeBinary(rel, Array.from(bytes));
@@ -3041,12 +3044,13 @@ export function CardGrid() {
         await reloadNotes();
         if (input.open) { setView("pile"); setFocusPath(path); setScrollTargetPath(path); setFocusedPath(path); }
         return path;
-      } catch (e) { console.error("quick image capture failed:", e); return null; }
+      } catch (e) { console.error("quick media capture failed:", e); return null; }
     }
     const title = (input.text || "").trim();
     if (!title) return null;
+    // Point-in-time event with seconds — no endTime (no range in the filename).
     return (await createNoteRef.current?.({
-      date, startTime: time, endTime: addMinutesToIsoTime(time, DEFAULT_EVENT_MINUTES),
+      date, startTime: time, seconds,
       allDay: false, title,
       ...(folderRef ? { folder: `[[${folderRef}]]` } : {}),
     }, { open: input.open })) ?? null;
@@ -4891,10 +4895,11 @@ export function CardGrid() {
     const sched = {
       date: typeof frontmatter.date === "string" ? frontmatter.date : undefined,
       time: typeof frontmatter.startTime === "string" ? frontmatter.startTime : undefined,
+      seconds: typeof frontmatter.seconds === "number" ? frontmatter.seconds : undefined,
       endTime: typeof frontmatter.endTime === "string" ? frontmatter.endTime : undefined,
       endDate: typeof frontmatter.endDate === "string" ? frontmatter.endDate : undefined,
     };
-    for (const f of ["date", "startTime", "endTime", "endDate", "allDay"] as const) delete frontmatter[f];
+    for (const f of ["date", "startTime", "seconds", "endTime", "endDate", "allDay"] as const) delete frontmatter[f];
     const content = joinFrontmatter(frontmatter, seedBody);
     const basename = isDatedEvent
       ? basenameForEvent(sched, titleForName)
@@ -7006,6 +7011,7 @@ export function CardGrid() {
             <MessagesView
               openFolder={messagesFolder}
               openFolderColor={threadColor}
+              frontierFolder={frontierFolder || homeFolderRef.current || ""}
               conversations={conversations}
               areas={areas}
               categories={categories}
@@ -7017,8 +7023,8 @@ export function CardGrid() {
               onBack={() => { setMessagesFolder(null); setMessagesDetailPath(null); }}
               onOpenNote={(path) => setMessagesDetailPath(path)}
               onCloseDetail={() => setMessagesDetailPath(null)}
-              onCompose={(text) => { void quickCapture({ text, open: false, folder: messagesFolder ?? undefined }); }}
-              onComposeFile={(file) => { void quickCapture({ imageFile: file, open: false, folder: messagesFolder ?? undefined }); }}
+              onCompose={(text, folder) => { void quickCapture({ text, open: false, folder: folder ?? messagesFolder ?? undefined }); }}
+              onComposeFile={(file, folder) => { void quickCapture({ imageFile: file, open: false, folder: folder ?? messagesFolder ?? undefined }); }}
               onSelectView={(v) => setView(v)}
             />
           );

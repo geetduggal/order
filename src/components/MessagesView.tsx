@@ -38,6 +38,7 @@ export interface Message {
 interface Props {
   openFolder: string | null;
   openFolderColor?: string;
+  frontierFolder: string;
   conversations: Conversation[];
   areas: string[];
   categories: string[];
@@ -49,9 +50,44 @@ interface Props {
   onBack: () => void;
   onOpenNote: (path: string) => void;
   onCloseDetail: () => void;
-  onCompose: (text: string) => void;
-  onComposeFile: (file: File) => void;
+  onCompose: (text: string, folder?: string) => void;
+  onComposeFile: (file: File, folder?: string) => void;
   onSelectView: (v: "messages" | "pile" | "week") => void;
+}
+
+// A self-contained message composer (its own draft) — used at the folder level
+// (captures into the Frontier) and inside a thread (captures into that folder).
+function Composer({ placeholder, onText, onFile }: {
+  placeholder: string;
+  onText: (text: string) => void;
+  onFile: (file: File) => void;
+}) {
+  const [draft, setDraft] = useState("");
+  const fileRef = useRef<HTMLInputElement>(null);
+  const send = () => { const t = draft.trim(); if (!t) return; onText(t); setDraft(""); };
+  return (
+    <div className="msg-composer">
+      <button type="button" className="msg-attach" onClick={() => fileRef.current?.click()} aria-label="Attach media">
+        <ImagePlus size={18} strokeWidth={2} />
+      </button>
+      <input ref={fileRef} type="file" style={{ display: "none" }}
+        onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); e.currentTarget.value = ""; }} />
+      <input
+        className="msg-input"
+        value={draft}
+        placeholder={placeholder}
+        onChange={(e) => setDraft(e.target.value)}
+        onPaste={(e) => {
+          const it = Array.from(e.clipboardData.items).find((x) => x.kind === "file");
+          if (it) { const f = it.getAsFile(); if (f) { e.preventDefault(); onFile(f); } }
+        }}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+      />
+      <button type="button" className="msg-send" onClick={send} disabled={!draft.trim()} aria-label="Send">
+        <ArrowUp size={18} strokeWidth={2.4} />
+      </button>
+    </div>
+  );
 }
 
 const KIND_BUCKET: Record<Message["kind"], "note" | "chat" | "html" | "image"> = {
@@ -65,11 +101,9 @@ function KindIcon({ kind }: { kind: Conversation["previewKind"] }) {
 }
 
 export function MessagesView({
-  openFolder, openFolderColor, conversations, areas, categories, messages, detailPath, detailNode, wide,
+  openFolder, openFolderColor, frontierFolder, conversations, areas, categories, messages, detailPath, detailNode, wide,
   onOpenFolder, onBack, onOpenNote, onCloseDetail, onCompose, onComposeFile, onSelectView,
 }: Props) {
-  const [draft, setDraft] = useState("");
-  const fileRef = useRef<HTMLInputElement>(null);
   const threadRef = useRef<HTMLDivElement>(null);
 
   // Filters (client-side, local to this surface).
@@ -96,8 +130,6 @@ export function MessagesView({
     const el = threadRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [openFolder, msgShown.length]);
-
-  const send = () => { const t = draft.trim(); if (!t) return; onCompose(t); setDraft(""); };
 
   const segmented = (
     <div className="msg-segmented" role="tablist" aria-label="View">
@@ -163,6 +195,13 @@ export function MessagesView({
           </button>
         ))}
       </div>
+      {frontierFolder && (
+        <Composer
+          placeholder={`Capture to ${frontierFolder}…`}
+          onText={(t) => onCompose(t, frontierFolder)}
+          onFile={(f) => onComposeFile(f, frontierFolder)}
+        />
+      )}
     </div>
   );
 
@@ -218,31 +257,11 @@ export function MessagesView({
           </button>
         ))}
       </div>
-      <div className="msg-composer">
-        <button type="button" className="msg-attach" onClick={() => fileRef.current?.click()} aria-label="Attach media">
-          <ImagePlus size={18} strokeWidth={2} />
-        </button>
-        <input
-          ref={fileRef}
-          type="file"
-          style={{ display: "none" }}
-          onChange={(e) => { const f = e.target.files?.[0]; if (f) onComposeFile(f); e.currentTarget.value = ""; }}
-        />
-        <input
-          className="msg-input"
-          value={draft}
-          placeholder={`Message ${openFolder}…`}
-          onChange={(e) => setDraft(e.target.value)}
-          onPaste={(e) => {
-            const img = Array.from(e.clipboardData.items).find((it) => it.kind === "file");
-            if (img) { const f = img.getAsFile(); if (f) { e.preventDefault(); onComposeFile(f); } }
-          }}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
-        />
-        <button type="button" className="msg-send" onClick={send} disabled={!draft.trim()} aria-label="Send">
-          <ArrowUp size={18} strokeWidth={2.4} />
-        </button>
-      </div>
+      <Composer
+        placeholder={`Message ${openFolder}…`}
+        onText={(t) => onCompose(t)}
+        onFile={(f) => onComposeFile(f)}
+      />
     </div>
   );
 

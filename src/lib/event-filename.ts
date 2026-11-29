@@ -6,6 +6,7 @@
 //
 //   YYYY-MM-DD Title                 all-day event
 //   YYYY-MM-DD HHMM Title            point-in-time that day (defaults to 30 min)
+//   YYYY-MM-DD HHMM SS Title         point-in-time with seconds (0900 32 = 09:00:32)
 //   YYYY-MM-DD HHMM-HHMM Title       same-day time range (24h)
 //   YYYY-MM-DD - YYYY-MM-DD Title    multi-day all-day range (dash, not `/`)
 //
@@ -16,6 +17,7 @@
 export interface FilenameEvent {
   date: string;        // YYYY-MM-DD  (start day)
   time?: string;       // HH:MM       (start time; absent = all-day)
+  seconds?: number;    // 0-59        (sub-minute precision; `HHMM SS` shape)
   endTime?: string;    // HH:MM       (same-day range end)
   endDate?: string;    // YYYY-MM-DD  (multi-day all-day range end, inclusive)
   allDay: boolean;
@@ -30,6 +32,9 @@ const HHMM = "\\d{4}";
 // name (after one optional space) is the title.
 const RE_DATE_RANGE = new RegExp(`^(${DATE}) - (${DATE})(?:\\s+([\\s\\S]*))?$`);
 const RE_TIME_RANGE = new RegExp(`^(${DATE}) (${HHMM})-(${HHMM})(?:\\s+([\\s\\S]*))?$`);
+// Seconds shape: `HHMM SS ` requires two second-digits FOLLOWED by a title, so a
+// name ending in a bare number (e.g. "…0900 32") stays a plain titled event.
+const RE_DATE_TIME_SEC = new RegExp(`^(${DATE}) (${HHMM}) (\\d{2})\\s+([\\s\\S]+)$`);
 const RE_DATE_TIME  = new RegExp(`^(${DATE}) (${HHMM})(?:\\s+([\\s\\S]*))?$`);
 const RE_DATE_ONLY  = new RegExp(`^(${DATE})(?:\\s+([\\s\\S]*))?$`);
 
@@ -85,6 +90,16 @@ export function parseEventFilename(nameNoExt: string): FilenameEvent | null {
     }
   }
 
+  // 2b) Date + time + seconds: YYYY-MM-DD HHMM SS Title
+  m = RE_DATE_TIME_SEC.exec(s);
+  if (m && isValidDate(m[1])) {
+    const start = hhmmToTime(m[2]);
+    const sec = +m[3];
+    if (start && sec <= 59) {
+      return { date: m[1], time: start, seconds: sec, allDay: false, title: (m[4] ?? "").trim() };
+    }
+  }
+
   // 3) Date + time: YYYY-MM-DD HHMM [Title]
   m = RE_DATE_TIME.exec(s);
   if (m && isValidDate(m[1])) {
@@ -117,6 +132,7 @@ export function titleFromEventFilename(nameNoExt: string): string {
 export interface EventFilenameParts {
   date: string;
   time?: string;       // HH:MM
+  seconds?: number;    // 0-59
   endTime?: string;    // HH:MM
   endDate?: string;    // YYYY-MM-DD
   allDay?: boolean;
@@ -131,12 +147,13 @@ export interface EventFilenameParts {
 export function formatEventFilename(parts: EventFilenameParts, title: string): string {
   const t = (title ?? "").trim();
   const tail = t ? ` ${t}` : "";
-  const { date, time, endTime, endDate } = parts;
+  const { date, time, seconds, endTime, endDate } = parts;
   if (time) {
-    // timed (same-day). endTime optional; endDate intentionally ignored (out of scope).
-    return endTime
-      ? `${date} ${timeToHhmm(time)}-${timeToHhmm(endTime)}${tail}`
-      : `${date} ${timeToHhmm(time)}${tail}`;
+    // timed (same-day). A range wins; else emit seconds precision when present
+    // (`HHMM SS`); else a plain point time. endDate intentionally ignored.
+    if (endTime) return `${date} ${timeToHhmm(time)}-${timeToHhmm(endTime)}${tail}`;
+    if (typeof seconds === "number") return `${date} ${timeToHhmm(time)} ${String(seconds).padStart(2, "0")}${tail}`;
+    return `${date} ${timeToHhmm(time)}${tail}`;
   }
   if (endDate && endDate !== date) {
     return `${date} - ${endDate}${tail}`;
