@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type { ClipboardEvent as ReactClipboardEvent } from "react";
-import { Upload as UploadIcon, Settings as SettingsIcon, Files, FileText, ZoomIn, ZoomOut, Moon, MoonStar, Sun, SunMoon, Monitor, Terminal as TerminalIcon, Type as TypeIcon, Flag, TreePine, Rocket, Globe, Lock, Folder as FolderIcon, ChevronsRight, Search as SearchIcon, PanelRight, Home as HomeIcon, Calendar as CalendarIcon, CalendarDays, CalendarRange, CalendarClock, Layers, X as XCircle, Check, FilterX, MessageSquare, Image as ImageIcon, Trash2, Bell as BellIcon, BellOff as BellOffIcon } from "lucide-react";
+import { Upload as UploadIcon, Settings as SettingsIcon, Files, FileText, ZoomIn, ZoomOut, Moon, MoonStar, Sun, SunMoon, Monitor, Terminal as TerminalIcon, Type as TypeIcon, Flag, TreePine, Rocket, Globe, Lock, Folder as FolderIcon, ChevronsRight, Search as SearchIcon, PanelRight, Home as HomeIcon, Calendar as CalendarIcon, CalendarDays, CalendarRange, CalendarClock, Layers, X as XCircle, Check, FilterX, MessageSquare, MessagesSquare, Image as ImageIcon, Trash2, Bell as BellIcon, BellOff as BellOffIcon } from "lucide-react";
 import { useTextScale, stepTextScale, TEXT_SCALE_MIN, TEXT_SCALE_MAX, TEXT_SCALE_STEP } from "../lib/text-scale";
 import { useTheme, toggleTheme, nextTheme, themeLabel } from "../lib/theme";
 import { invoke } from "@tauri-apps/api/core";
@@ -89,7 +89,8 @@ import { getWeekHubFolder, setWeekHubFolder as persistWeekHubFolder } from "../l
 import { getBadgeEnabled, setBadgeEnabled as persistBadgeEnabled, badgeRequestPermission, badgeSet, upcomingSaturdayIso } from "../lib/badge";
 import { slugify, dedupeSlug } from "../lib/slug";
 import { prerenderPages } from "../lib/prerender";
-import { vaultDir, embeddedImageFiles, isImagePath } from "../lib/attachments";
+import { vaultDir, embeddedImageFiles, isImagePath, assetUrl } from "../lib/attachments";
+import { MessagesView, type Conversation, type Message } from "./MessagesView";
 import { FilterPillStack } from "./FilterPillStack";
 import { NotebookSection, type SectionCell } from "./NotebookSection";
 import type { Filter } from "../lib/filters";
@@ -175,7 +176,7 @@ function nextPileMode(m: PileMode): PileMode {
 // look at the upcoming week without the density of a Month grid or
 // the tunnel-vision of a single Day.
 function readInitialView(): View {
-  return "week";
+  return "messages";
 }
 
 // "Public only" filter: when on, the Pile shows only notes flagged
@@ -322,7 +323,7 @@ function publicBaseUrl(target: string): string | null {
 
 const GRID_ROW_PX = 8;
 
-type View = "pile" | "day" | "week" | "month" | "year" | "season";
+type View = "messages" | "pile" | "day" | "week" | "month" | "year" | "season";
 
 interface LoadedNote {
   /** Stable id across renames — used as React key so the Card never
@@ -525,6 +526,27 @@ export function CardGrid() {
   // Live mirror of `view` for callbacks with empty dep arrays (removeFilter).
   const viewRef = useRef<View>(view);
   useEffect(() => { viewRef.current = view; }, [view]);
+  // ---- Messaging view (the new default surface) ----
+  // messagesFolder: the open thread's folder ref (null = the conversation list
+  // of recently-modified Notable Folders). messagesDetailPath: the note shown
+  // in the side pane (desktop) / full-screen push (phone). wideScreen: pick
+  // side-pane vs push.
+  const [messagesFolder, setMessagesFolder] = useState<string | null>(null);
+  const [messagesDetailPath, setMessagesDetailPath] = useState<string | null>(null);
+  const messagesFolderRef = useRef<string | null>(messagesFolder);
+  useEffect(() => { messagesFolderRef.current = messagesFolder; }, [messagesFolder]);
+  // The most-recently-modified Notable Folder (assigned from foldersByRecency in
+  // the render body) — the default quick-add destination from the top level.
+  const mostRecentFolderRef = useRef<string | null>(null);
+  const [wideScreen, setWideScreen] = useState<boolean>(
+    () => typeof window !== "undefined" && window.matchMedia("(min-width: 769px)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 769px)");
+    const on = () => setWideScreen(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
   // Wipe any persisted view from earlier builds — Order now always opens
   // on the viewport-default (Week on desktop, Day on phones).
   useEffect(() => { try { localStorage.removeItem("order.view"); } catch { /* non-fatal */ } }, []);
@@ -2990,10 +3012,17 @@ export function CardGrid() {
   // Name.ext` first-class dated media file (now a calendar entry too, see
   // buildSpacetime). `open` optionally lands you in the new note. Returns the
   // created path (or null).
-  const quickCapture = useCallback(async (input: { text?: string; imageFile?: File; open: boolean }): Promise<string | null> => {
+  const quickCapture = useCallback(async (input: { text?: string; imageFile?: File; open: boolean; folder?: string }): Promise<string | null> => {
     const date = isoDate();
     const time = nearestHalfHour();
-    const folderRef = frontierFolderRef.current || homeFolderRef.current || null;
+    // Default destination (messaging model): an explicit folder, else the open
+    // thread, else the most-recently-modified folder, else Frontier / home.
+    const folderRef = input.folder
+      || messagesFolderRef.current
+      || mostRecentFolderRef.current
+      || frontierFolderRef.current
+      || homeFolderRef.current
+      || null;
     if (input.imageFile) {
       try {
         const root = await vaultRoot();
@@ -5981,6 +6010,8 @@ export function CardGrid() {
     .map((f, i) => ({ f, i, r: folderRecency.get(f.name) ?? 0 }))
     .sort((a, b) => (b.r - a.r) || (a.i - b.i))
     .map((x) => x.f);
+  // Keep the default quick-add destination (most-recent folder) current.
+  mostRecentFolderRef.current = foldersByRecency[0]?.name ?? null;
 
   // Notes can only live in Notable Folders, so the new-note folder picker
   // (and the single-filter auto-assign) only offers notable include
@@ -6659,6 +6690,15 @@ export function CardGrid() {
       <div className={"bottom-dock" + (dockHidden ? " is-hidden" : "")} role="toolbar" aria-label="Main controls">
         <button
           type="button"
+          className={"dock-btn dock-btn-messages" + (view === "messages" ? " is-active" : "")}
+          onClick={() => { setMessagesFolder(null); setMessagesDetailPath(null); setView("messages"); }}
+          title="Messages"
+          aria-label="Messages"
+        >
+          <MessagesSquare size={19} strokeWidth={2.1} />
+        </button>
+        <button
+          type="button"
           className="dock-btn dock-btn-new"
           onClick={() => setQuickAddOpen(true)}
           title="Quick add (⌘⇧A)"
@@ -6861,6 +6901,111 @@ export function CardGrid() {
       )}
 
       <main className="pane-main">
+        {view === "messages" && (() => {
+          // Group notes by their Notable Folder (canonical key), reusing
+          // effectiveFolder so covers / pinned / dated notes / images all land
+          // in their folder.
+          const byFolder = new Map<string, LoadedNote[]>();
+          for (const n of notes ?? []) {
+            const fr = effectiveFolder(n);
+            if (!fr) continue;
+            const k = folderMatchKey(fr);
+            const arr = byFolder.get(k); if (arr) arr.push(n); else byFolder.set(k, [n]);
+          }
+          const today = isoDate();
+          const fmtTime = (sk: string): string => {
+            const sp = sk.indexOf(" ");
+            const d = sp >= 0 ? sk.slice(0, sp) : sk;
+            const t = sp >= 0 ? sk.slice(sp + 1) : "";
+            if (d === today) return t || "";
+            if (d.slice(0, 4) === today.slice(0, 4)) {
+              const dt = new Date(`${d}T00:00:00`);
+              return isNaN(dt.getTime()) ? d : dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+            }
+            return d;
+          };
+          const msgTitle = (n: LoadedNote): string => {
+            const raw = n.filename.replace(/\.chat\.md$/i, "").replace(/\.[a-z0-9]+$/i, "");
+            const base = stripSortPrefix(raw);
+            const p = parseEventFilename(base);
+            if (p && p.title && p.title.trim()) return p.title.trim();
+            return noteTitle(n.frontmatter, n.body, base);
+          };
+          const msgKind = (n: LoadedNote): Message["kind"] =>
+            isMainDoc(n) ? "cover"
+            : isPinnedName(n.filename) ? "pinned"
+            : /\.chat\.md$/i.test(n.filename) ? "chat"
+            : isImagePath(n.filename) ? "image"
+            : "note";
+
+          // ---- Conversation list: notable folders with activity, recency order.
+          const conversations: Conversation[] = foldersByRecency
+            .map((f) => {
+              const fnotes = byFolder.get(folderMatchKey(f.name)) ?? [];
+              if (fnotes.length === 0) return null;
+              const latest = fnotes.reduce((a, b) => ((b.mtime ?? 0) > (a.mtime ?? 0) ? b : a));
+              const k = msgKind(latest);
+              return {
+                ref: f.name,
+                color: folderColor(f.name),
+                time: fmtTime(sortKeyOf(latest)),
+                preview: msgTitle(latest),
+                previewKind: k === "chat" ? "chat" : k === "image" ? "image" : "note",
+              } as Conversation;
+            })
+            .filter((c): c is Conversation => c !== null);
+
+          // ---- Thread for the open folder.
+          const threadFolder = messagesFolder;
+          const threadNotes = threadFolder
+            ? [...(byFolder.get(folderMatchKey(threadFolder)) ?? [])].sort((a, b) => {
+                const am = isMainDoc(a), bm = isMainDoc(b);
+                if (am !== bm) return am ? -1 : 1;
+                if (am && bm) return a.filename.localeCompare(b.filename);
+                const ap = isPinnedName(a.filename), bp = isPinnedName(b.filename);
+                if (ap !== bp) return ap ? -1 : 1;
+                if (ap && bp) return a.filename.localeCompare(b.filename);
+                const sk = sortKeyOf(b).localeCompare(sortKeyOf(a));
+                if (sk !== 0) return sk;
+                return (b.mtime ?? 0) - (a.mtime ?? 0);
+              })
+            : [];
+          const threadColor = threadFolder ? folderColor(threadFolder) : undefined;
+          const messages: Message[] = threadNotes.map((n) => {
+            const kind = msgKind(n);
+            return {
+              id: n.id,
+              path: n.path,
+              title: msgTitle(n),
+              time: fmtTime(sortKeyOf(n)),
+              kind,
+              thumbUrl: kind === "image" ? assetUrl(toVaultRel(n.path)) : undefined,
+              color: threadColor ?? folderColor(threadFolder ?? ""),
+            };
+          });
+
+          // ---- Detail card for the tapped message.
+          const detailNote = messagesDetailPath ? (notes ?? []).find((n) => n.path === messagesDetailPath) ?? null : null;
+
+          return (
+            <MessagesView
+              openFolder={messagesFolder}
+              openFolderColor={threadColor}
+              conversations={conversations}
+              messages={messages}
+              detailPath={messagesDetailPath}
+              detailNode={detailNote ? cardNode(detailNote) : null}
+              wide={wideScreen}
+              onOpenFolder={(ref) => { setMessagesFolder(ref); setMessagesDetailPath(null); markFolderRecent(ref); }}
+              onBack={() => { setMessagesFolder(null); setMessagesDetailPath(null); }}
+              onOpenNote={(path) => setMessagesDetailPath(path)}
+              onCloseDetail={() => setMessagesDetailPath(null)}
+              onCompose={(text) => { void quickCapture({ text, open: false, folder: messagesFolder ?? undefined }); }}
+              onComposeImage={(file) => { void quickCapture({ imageFile: file, open: false, folder: messagesFolder ?? undefined }); }}
+              onSelectView={(v) => setView(v)}
+            />
+          );
+        })()}
         {view === "pile" && (
           newspaperMode ? (
             <div className="nf-sections">
@@ -7659,7 +7804,9 @@ export function CardGrid() {
       {helpOpen && <ShortcutsHelp onClose={() => setHelpOpen(false)} />}
       {quickAddOpen && (
         <QuickAddBar
-          target={frontierFolder || homeFolderRef.current || ""}
+          target={messagesFolder || foldersByRecency[0]?.name || frontierFolder || homeFolderRef.current || ""}
+          availableFolders={foldersByRecency}
+          recentFolders={recentFolders}
           onCapture={quickCapture}
           onClose={() => setQuickAddOpen(false)}
         />
@@ -8174,15 +8321,22 @@ function CreateEventPrompt({ onSubmit, onCancel, availableFolders, defaultFolder
  *  straight into the Frontier folder. Enter adds + closes; Cmd+Enter (or the
  *  "open after" toggle) adds + opens the new note; Esc / click-away closes.
  *  Paste, drag-drop, or pick an image to capture it as a dated media file. */
-function QuickAddBar({ target, onCapture, onClose }: {
+function QuickAddBar({ target, availableFolders, recentFolders, onCapture, onClose }: {
   target: string;
-  onCapture: (input: { text?: string; imageFile?: File; open: boolean }) => Promise<string | null>;
+  availableFolders: { name: string; color: string }[];
+  recentFolders?: string[];
+  onCapture: (input: { text?: string; imageFile?: File; open: boolean; folder?: string }) => Promise<string | null>;
   onClose: () => void;
 }) {
   const OPEN_KEY = "order.quickadd.open_after";
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [added, setAdded] = useState(0);
+  // Editable destination: pre-filled with the default (most-recent / open
+  // thread), changeable before sending via the standard inline folder picker.
+  const [dest, setDest] = useState(target);
+  const [destOpen, setDestOpen] = useState(false);
+  const [destQuery, setDestQuery] = useState("");
   const [openAfter, setOpenAfter] = useState<boolean>(() => {
     try { return localStorage.getItem(OPEN_KEY) === "1"; } catch { return false; }
   });
@@ -8194,7 +8348,7 @@ function QuickAddBar({ target, onCapture, onClose }: {
 
   const captureImage = async (file: File, open: boolean) => {
     setBusy(true);
-    const path = await onCapture({ imageFile: file, open });
+    const path = await onCapture({ imageFile: file, open, folder: dest || undefined });
     setBusy(false);
     if (path === null) return;
     if (open) onClose(); else { setAdded((n) => n + 1); inputRef.current?.focus(); }
@@ -8203,7 +8357,7 @@ function QuickAddBar({ target, onCapture, onClose }: {
     const t = text.trim();
     if (!t) { onClose(); return; }
     setBusy(true);
-    const path = await onCapture({ text: t, open });
+    const path = await onCapture({ text: t, open, folder: dest || undefined });
     setBusy(false);
     if (path === null) return;
     setText("");
@@ -8228,8 +8382,22 @@ function QuickAddBar({ target, onCapture, onClose }: {
           if (f) void captureImage(f, openAfter);
         }}
       >
+        <div className="quickadd-dest">
+          <span className="quickadd-dest-label">To</span>
+          <FolderPicker
+            current={dest || null}
+            available={availableFolders}
+            open={destOpen}
+            query={destQuery}
+            onOpen={() => { setDestQuery(""); setDestOpen(true); }}
+            onClose={() => setDestOpen(false)}
+            onQueryChange={setDestQuery}
+            onAssign={async (name) => { setDestOpen(false); if (name) setDest(name); }}
+            recents={recentFolders}
+            inline
+          />
+        </div>
         <div className="quickadd-row">
-          <span className="quickadd-target" title={`Captures into ${target || "the Frontier"}`}>{target || "Frontier"}</span>
           <input
             ref={inputRef}
             className="quickadd-input"

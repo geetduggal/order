@@ -21,7 +21,7 @@ import { stripJdPrefix } from "../lib/johnny-decimal";
 import { useTileDrag } from "../lib/use-tile-drag";
 import type { Frontmatter } from "../lib/frontmatter";
 
-export type View = "pile" | "day" | "week" | "month" | "year" | "season";
+export type View = "messages" | "pile" | "day" | "week" | "month" | "year" | "season";
 
 const MAX_SLOTS = 10;
 const NO_AREA = "(unassigned)";

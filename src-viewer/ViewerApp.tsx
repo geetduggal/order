@@ -23,7 +23,7 @@ import type { ListNoteRef } from "../src/lib/list-folder";
 import { useGridLayout } from "../src/lib/grid-layout";
 import { folderColor } from "../src/lib/folders";
 
-type View = "pile" | "day" | "week" | "month" | "year" | "season";
+type View = "messages" | "pile" | "day" | "week" | "month" | "year" | "season";
 
 export function ViewerApp(
   { data, initialSlug, basePath = "/" }:
