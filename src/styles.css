@@ -8864,3 +8864,19 @@ body.settings-open { overflow: hidden; }
 /* Quick-add: editable destination row */
 .quickadd-dest { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .quickadd-dest-label { flex: 0 0 auto; font-size: calc(11px * var(--text-scale, 1)); text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-faint); }
+
+/* Messaging v4 additions */
+/* Sticky cover + pinned header above the chat stream */
+.msg-pinned { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--rule); background: color-mix(in srgb, var(--royal) 5%, var(--bg)); }
+.msg-pinned .msg-row { max-width: none; }
+
+/* Composer wrapper + destination picker + AI toggle */
+.msg-composer-wrap { flex: 0 0 auto; border-top: 1px solid var(--rule); background: var(--bg); }
+.msg-composer-wrap .msg-composer { border-top: none; }
+.msg-composer-dest { display: flex; align-items: center; gap: 8px; padding: 6px 12px 0; }
+.msg-composer-dest-label { flex: 0 0 auto; font-size: calc(11px * var(--text-scale, 1)); text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-faint); }
+.msg-ai-toggle { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; border: none; background: transparent; color: var(--ink-faint); cursor: pointer; }
+.msg-ai-toggle:hover { background: var(--bg-elev); color: var(--ink); }
+.msg-ai-toggle.is-on { background: color-mix(in srgb, var(--royal) 18%, transparent); color: var(--royal); }
+
+.msg-detail-label { font-size: calc(13px * var(--text-scale, 1)); font-weight: 600; color: var(--ink-soft); }

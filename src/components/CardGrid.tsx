@@ -45,7 +45,7 @@ import { SettingsPanel } from "./SettingsPanel";
 import { collectPublishedSite } from "../lib/publish";
 import { folderColor, folderDirName, folderMatchKey, isMainDocPath, parseRef, resolveProjectToNf, nfNameToProjectSlug, stripMainDocPrefix, stripSortPrefix, isMainDocName, isPinnedName, mainDocFilename } from "../lib/folders";
 import { computePileOrder } from "../lib/file-piles";
-import { newChat, suggestChatTitle } from "../lib/agent";
+import { newChat, suggestChatTitle, runTurn } from "../lib/agent";
 import { requestFullscreenPersistent } from "../lib/fullscreen-intent";
 import { buildPushIntents, descriptionHash, eventDescriptionFromRaw, type PushIntent } from "../lib/gcal-push";
 import { gcalSyncPlan, naturalKey, loadSyncRecord, saveSyncRecord, type SyncRecord } from "../lib/gcal-sync-plan";
@@ -535,6 +535,9 @@ export function CardGrid() {
   // side-pane vs push.
   const [messagesFolder, setMessagesFolder] = useState<string | null>(null);
   const [messagesDetailPath, setMessagesDetailPath] = useState<string | null>(null);
+  // When true, the right pane shows a calendar (filtered to messagesFolder when
+  // a thread is open) instead of a note detail.
+  const [messagesCalendar, setMessagesCalendar] = useState(false);
   const messagesFolderRef = useRef<string | null>(messagesFolder);
   useEffect(() => { messagesFolderRef.current = messagesFolder; }, [messagesFolder]);
   // The most-recently-modified Notable Folder (assigned from foldersByRecency in
@@ -5059,6 +5062,38 @@ export function CardGrid() {
   const createChatRef = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => { createChatRef.current = createChat; }, [createChat]);
 
+  // Messaging AI compose: start an agent chat in `folderRef` seeded with the
+  // first message, open it in the messages detail pane, and run the turn. The
+  // ChatSurface (mounted in the detail Card) picks up the streaming reply.
+  const composeChat = useCallback(async (folderRef: string, firstMessage: string): Promise<void> => {
+    const root = await vaultRoot();
+    const absDir = (folderRef && noteDirByRef(folderRef)) || root;
+    const dirRel = toVaultRel(absDir);
+    const rel = await newChat(dirRel, "Chat");
+    markSelfWrite(rel);
+    const basename = rel.split("/").pop() ?? rel;
+    const path = await join(absDir, basename);
+    const filename = path.split("/").pop() ?? rel;
+    const m = basename.replace(/\.chat\.md$/i, "").match(/^(\d{4}-\d{2}-\d{2}) (\d{2})(\d{2})/);
+    const evDate = m?.[1];
+    const evTime = m ? `${m[2]}:${m[3]}` : undefined;
+    const evTitle = evTime ? `Chat ${evTime}` : "Chat";
+    const chatFm: Frontmatter = evDate && evTime
+      ? { type: "chat", date: evDate, startTime: evTime, allDay: false, title: evTitle }
+      : { type: "chat", title: evTitle };
+    setNotes((prev) => [...(prev ?? []), { id: newNoteId(), path, filename, frontmatter: chatFm, title: evTitle, body: "", mtime: Date.now() }]);
+    if (evDate && evTime) {
+      const ev: SpacetimeEvent = { date: evDate, time: evTime, title: evTitle, ...(folderRef ? { folder: folderRef } : {}) };
+      await applyMwEdit((mw) => mwAddEvent(mw, ev));
+    }
+    // Open the chat in the right pane (not fullscreen — messaging layout).
+    setMessagesFolder(folderRef);
+    setMessagesCalendar(false);
+    setMessagesDetailPath(path);
+    // Seed + run the first turn; the ChatSurface streams the reply.
+    try { await runTurn(rel, firstMessage); } catch (e) { console.error("AI chat start failed:", e); }
+  }, [applyMwEdit]);
+
   const handleNewChat = useCallback(() => {
     // createChat now owns the navigation (switch to pile, pin the folder,
     // scroll + fullscreen), so this just clears folder-cover mode first.
@@ -7007,6 +7042,25 @@ export function CardGrid() {
           // ---- Detail card for the tapped message.
           const detailNote = messagesDetailPath ? (notes ?? []).find((n) => n.path === messagesDetailPath) ?? null : null;
 
+          // Right-pane calendar: all events, or filtered to the open folder.
+          const calNotes = messagesCalendar && threadFolder
+            ? calendarNotes.filter((cn) => parseRef(cn.frontmatter.folder) === threadFolder)
+            : calendarNotes;
+          const calendarNode = messagesCalendar ? (
+            <CalendarView
+              key={"msgcal-" + (threadFolder ?? "all")}
+              notes={calNotes}
+              initialView="timeGridWeek"
+              initialDate={upcomingSaturdayIso()}
+              onMoveEvent={updateNoteFrontmatter}
+              onEventClick={handleEventClick}
+              onRenameEvent={renameEventTitle}
+              onCreate={promptCreate}
+              currentView="week"
+              onSelectView={setView}
+            />
+          ) : null;
+
           return (
             <MessagesView
               openFolder={messagesFolder}
@@ -7016,15 +7070,22 @@ export function CardGrid() {
               areas={areas}
               categories={categories}
               messages={messages}
+              availableFolders={foldersByRecency}
+              recentFolders={recentFolders}
               detailPath={messagesDetailPath}
               detailNode={detailNote ? cardNode(detailNote) : null}
+              calendarOn={messagesCalendar}
+              calendarNode={calendarNode}
               wide={wideScreen}
-              onOpenFolder={(ref) => { setMessagesFolder(ref); setMessagesDetailPath(null); markFolderRecent(ref); }}
-              onBack={() => { setMessagesFolder(null); setMessagesDetailPath(null); }}
-              onOpenNote={(path) => setMessagesDetailPath(path)}
+              onOpenFolder={(ref) => { setMessagesFolder(ref); setMessagesDetailPath(null); setMessagesCalendar(false); markFolderRecent(ref); }}
+              onBack={() => { setMessagesFolder(null); setMessagesDetailPath(null); setMessagesCalendar(false); }}
+              onOpenNote={(path) => { setMessagesCalendar(false); setMessagesDetailPath(path); }}
               onCloseDetail={() => setMessagesDetailPath(null)}
               onCompose={(text, folder) => { void quickCapture({ text, open: false, folder: folder ?? messagesFolder ?? undefined }); }}
               onComposeFile={(file, folder) => { void quickCapture({ imageFile: file, open: false, folder: folder ?? messagesFolder ?? undefined }); }}
+              onComposeChat={(text, folder) => { void composeChat(folder, text); }}
+              onToggleCalendar={() => setMessagesCalendar((v) => !v)}
+              onOpenSettings={() => setSettingsOpen(true)}
               onSelectView={(v) => setView(v)}
             />
           );
