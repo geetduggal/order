@@ -8465,11 +8465,31 @@ body.is-tile-dragging * {
 .settings-tab:hover { color: var(--ink); }
 .settings-tab.is-active { color: var(--coral); border-bottom-color: var(--coral); }
 .settings-content { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 22px; padding-right: 2px; }
+.settings-content[data-tab="appearance"] .settings-row:not([data-group="appearance"]),
 .settings-content[data-tab="vault"] .settings-row:not([data-group="vault"]),
 .settings-content[data-tab="calendar"] .settings-row:not([data-group="calendar"]),
 .settings-content[data-tab="voice"] .settings-row:not([data-group="voice"]),
 .settings-content[data-tab="finance"] .settings-row:not([data-group="finance"]),
 .settings-content[data-tab="usage"] .settings-row:not([data-group="usage"]) { display: none; }
+
+/* Theme picker — a grid of labeled swatches, each previewing its palette. */
+.theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-top: 2px; }
+.theme-swatch { display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--rule); border-radius: 10px; background: var(--bg-elev); color: var(--ink); cursor: pointer; text-align: left; transition: border-color 0.12s var(--ease-out); }
+.theme-swatch:hover { border-color: var(--royal); }
+.theme-swatch.is-on { border-color: var(--royal); box-shadow: inset 0 0 0 1px var(--royal); }
+.theme-swatch-label { font-size: calc(12px * var(--text-scale, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.theme-swatch-chip { flex: 0 0 auto; width: 20px; height: 20px; border-radius: 6px; border: 1px solid rgba(128,128,128,0.35); background: linear-gradient(135deg, var(--sw-bg, #fff) 0 50%, var(--sw-ac, #4169e1) 50% 100%); }
+/* Per-theme preview palettes (ground / accent). */
+.theme-swatch-auto .theme-swatch-chip { background: linear-gradient(135deg, #fff 0 50%, #1a1a1a 50% 100%); }
+.theme-swatch-light { --sw-bg: #ffffff; --sw-ac: #4169e1; }
+.theme-swatch-dark { --sw-bg: #1c1f26; --sw-ac: #6b8afd; }
+.theme-swatch-black { --sw-bg: #000000; --sw-ac: #5b7cfa; }
+.theme-swatch-wordperfect { --sw-bg: #0000aa; --sw-ac: #ffffff; }
+.theme-swatch-terminal { --sw-bg: #000000; --sw-ac: #00dd00; }
+.theme-swatch-typewriter { --sw-bg: #f6f3ec; --sw-ac: #222222; }
+.theme-swatch-america { --sw-bg: #ffffff; --sw-ac: #b22234; }
+.theme-swatch-christmas { --sw-bg: #0b5c2e; --sw-ac: #c81d25; }
+.theme-swatch-lcars { --sw-bg: #000000; --sw-ac: #ff9966; }
 
 /* Jump-to-latest button (shown when scrolled up). */
 .order-chat-jump { position: absolute; right: 12px; bottom: 96px; z-index: 7; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--card-border); background: var(--bg-elev); color: var(--ink); display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 3px 12px rgba(0,0,0,0.14); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
@@ -8777,7 +8797,7 @@ body.settings-open { overflow: hidden; }
 .msg-col-folders { flex: 0 0 300px; }
 .messages-view.only-folders .msg-col-folders { flex: 1 1 auto; max-width: 620px; margin: 0 auto; border-right: none; }
 .msg-col-thread { flex: 1 1 380px; }
-.msg-col-detail { flex: 2 1 0; background: var(--bg); }
+.msg-col-detail { flex: 2 1 0; min-width: 0; background: var(--bg); }
 /* Phone: a single column fills; detail overlays full-screen. */
 @media (max-width: 768px) {
   .msg-col { flex: 1 1 auto !important; border-right: none; }
@@ -8845,7 +8865,7 @@ body.settings-open { overflow: hidden; }
 .msg-row-time { font-size: calc(11px * var(--text-scale, 1)); color: var(--ink-faint); font-variant-numeric: tabular-nums; }
 
 /* Composer */
-.msg-composer { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--rule); background: var(--bg); }
+.msg-composer { position: relative; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--rule); background: var(--bg); }
 .msg-attach, .msg-send { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 50%; border: none; cursor: pointer; }
 .msg-attach { background: transparent; color: var(--ink-faint); }
 .msg-attach:hover { background: var(--bg-elev); color: var(--ink); }
@@ -8857,7 +8877,14 @@ body.settings-open { overflow: hidden; }
 /* Detail */
 .messages-detail-head { flex: 0 0 auto; display: flex; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--rule); }
 .msg-col-detail.is-fullscreen .messages-detail-head { padding-top: calc(8px + env(safe-area-inset-top)); }
-.messages-detail-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 12px; }
+.messages-detail-body { flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 12px; }
+.messages-detail-body > * { max-width: 100%; }
+/* Calendar inside the right pane: fit the column, never force it wider. */
+.messages-detail-body .fc-shell,
+.messages-detail-body .fc { width: 100%; max-width: 100%; min-width: 0; }
+.messages-detail-body .fc .fc-toolbar { flex-wrap: wrap; gap: 6px; }
+.messages-detail-body .fc .fc-toolbar-title { font-size: calc(15px * var(--text-scale, 1)); }
+.messages-detail-body .fc .fc-view-harness { overflow-x: auto; }
 
 .msg-empty { padding: 28px 16px; text-align: center; color: var(--ink-faint); font-size: calc(13.5px * var(--text-scale, 1)); }
 
@@ -8873,8 +8900,32 @@ body.settings-open { overflow: hidden; }
 /* Composer wrapper + destination picker + AI toggle */
 .msg-composer-wrap { flex: 0 0 auto; border-top: 1px solid var(--rule); background: var(--bg); }
 .msg-composer-wrap .msg-composer { border-top: none; }
-.msg-composer-dest { display: flex; align-items: center; gap: 8px; padding: 6px 12px 0; }
-.msg-composer-dest-label { flex: 0 0 auto; font-size: calc(11px * var(--text-scale, 1)); text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-faint); }
+.msg-dest { position: static; flex: 0 0 auto; display: flex; align-items: center; }
+.msg-dest-btn { display: inline-flex; align-items: center; gap: 5px; max-width: 150px; padding: 5px 9px; border-radius: 999px; border: 1px solid var(--rule); background: var(--bg-elev); color: var(--ink-soft); cursor: pointer; font-size: calc(12px * var(--text-scale, 1)); }
+.msg-dest-btn:hover { border-color: var(--royal); color: var(--ink); }
+.msg-dest-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-dest-dot { flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; background: var(--ink-faint); }
+/* Destination picker = a fixed bottom sheet portaled to <body>, so it pins to
+   the viewport and taps land reliably on iOS (no ancestor containing-block or
+   scroll-container offset). */
+.msg-dest-backdrop { position: fixed; inset: 0; z-index: 500; background: rgba(0,0,0,0.35); display: flex; align-items: flex-end; justify-content: center; }
+.msg-dest-sheet { width: 100%; max-width: 460px; max-height: 72vh; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--rule); border-bottom: none; border-radius: 16px 16px 0 0; box-shadow: 0 -10px 40px rgba(0,0,0,0.3); padding-bottom: env(safe-area-inset-bottom, 0px); overflow: hidden; }
+.msg-dest-sheet-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 8px; font-weight: 600; font-size: calc(14px * var(--text-scale, 1)); color: var(--ink); }
+.msg-dest-sheet-close { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; border: none; background: transparent; color: var(--ink-faint); cursor: pointer; }
+.msg-dest-sheet-close:hover { background: var(--bg-elev); color: var(--ink); }
+.msg-dest-search { flex: 0 0 auto; margin: 0 12px 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--rule); background: var(--bg-elev); color: var(--ink); font-size: calc(15px * var(--text-scale, 1)); }
+.msg-dest-list { flex: 1 1 auto; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 0 8px calc(10px + env(safe-area-inset-bottom, 0px)); }
+.msg-dest-opt { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 10px 10px; border: none; background: transparent; color: var(--ink); cursor: pointer; border-radius: 10px; text-align: left; font-size: calc(15px * var(--text-scale, 1)); }
+.msg-dest-opt:active, .msg-dest-opt:hover { background: var(--bg-elev); }
+.msg-dest-opt.is-on { background: color-mix(in srgb, var(--royal) 14%, transparent); color: var(--royal); }
+/* Desktop: center the sheet rather than pin it to the bottom edge. */
+@media (min-width: 769px) {
+  .msg-dest-backdrop { align-items: center; }
+  .msg-dest-sheet { max-height: 60vh; border-bottom: 1px solid var(--rule); border-radius: 14px; }
+}
+.msg-detail-spacer { flex: 1 1 auto; }
+.msg-detail-close { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: none; background: transparent; color: var(--ink-faint); cursor: pointer; }
+.msg-detail-close:hover { background: var(--bg-elev); color: var(--ink); }
 .msg-ai-toggle { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; border: none; background: transparent; color: var(--ink-faint); cursor: pointer; }
 .msg-ai-toggle:hover { background: var(--bg-elev); color: var(--ink); }
 .msg-ai-toggle.is-on { background: color-mix(in srgb, var(--royal) 18%, transparent); color: var(--royal); }

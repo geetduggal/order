@@ -24,6 +24,7 @@ import { costBreakdown, formatUSD, resetUsage, USAGE_EVENT } from "../lib/usage"
 import { toggleIncludedCalendar as toggleAppleCalendar } from "../lib/apple-cal";
 import { getRemindersDefault, setRemindersDefault } from "../lib/apple-reminder";
 import * as finance from "../lib/finance";
+import { useTheme, applyTheme, THEME_CYCLE, themeLabel, type Theme } from "../lib/theme";
 
 export function SettingsPanel({
   onChangeVault, onClose,
@@ -72,15 +73,17 @@ export function SettingsPanel({
   const usage = costBreakdown();
   // Group the settings into a few tabs so the panel never becomes a long scroll.
   // Rows carry a data-group; the active tab hides the rest (see settings CSS).
-  type SettingsTab = "vault" | "calendar" | "voice" | "finance" | "usage";
+  type SettingsTab = "appearance" | "vault" | "calendar" | "voice" | "finance" | "usage";
   // Lock the background scroll while Settings is open so the panel's own scroll
   // doesn't compete with the page behind it.
   useEffect(() => {
     document.body.classList.add("settings-open");
     return () => document.body.classList.remove("settings-open");
   }, []);
-  const [tab, setTab] = useState<SettingsTab>("vault");
+  const [tab, setTab] = useState<SettingsTab>("appearance");
+  const theme = useTheme();
   const TABS: { key: SettingsTab; label: string }[] = [
+    { key: "appearance", label: "Appearance" },
     { key: "vault", label: "Vault" },
     { key: "calendar", label: "Calendar" },
     { key: "voice", label: "Voice & Agent" },
@@ -266,6 +269,29 @@ export function SettingsPanel({
         </div>
 
         <div className="settings-content" data-tab={tab}>
+        <div className="settings-row" data-group="appearance">
+          <span className="settings-label">Theme</span>
+          <div className="theme-grid">
+            {THEME_CYCLE.map((t) => (
+              <button
+                key={t}
+                type="button"
+                className={"theme-swatch theme-swatch-" + t + (theme === t ? " is-on" : "")}
+                onClick={() => applyTheme(t)}
+                aria-pressed={theme === t}
+                title={themeLabel(t)}
+              >
+                <span className="theme-swatch-chip" aria-hidden="true" />
+                <span className="theme-swatch-label">{themeLabel(t)}</span>
+              </button>
+            ))}
+          </div>
+          <span className="settings-hint">
+            Pick the look of the app. “Auto” follows your system’s light or dark
+            setting; the rest are fixed themes.
+          </span>
+        </div>
+
         <div className="settings-row" data-group="vault">
           <span className="settings-label">Vault folder</span>
           <span className="settings-value" title={current}>

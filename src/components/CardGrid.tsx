@@ -538,6 +538,10 @@ export function CardGrid() {
   // When true, the right pane shows a calendar (filtered to messagesFolder when
   // a thread is open) instead of a note detail.
   const [messagesCalendar, setMessagesCalendar] = useState(false);
+  // The in-pane calendar's OWN view (day/week/month/year/season). Switching it
+  // changes the calendar inside the right pane rather than navigating the whole
+  // app to the standalone calendar — so the calendar stays within the pane.
+  const [messagesCalView, setMessagesCalView] = useState<"day" | "week" | "month" | "year" | "season">("week");
   const messagesFolderRef = useRef<string | null>(messagesFolder);
   useEffect(() => { messagesFolderRef.current = messagesFolder; }, [messagesFolder]);
   // The most-recently-modified Notable Folder (assigned from foldersByRecency in
@@ -7046,18 +7050,21 @@ export function CardGrid() {
           const calNotes = messagesCalendar && threadFolder
             ? calendarNotes.filter((cn) => parseRef(cn.frontmatter.folder) === threadFolder)
             : calendarNotes;
+          const msgCalFcView = messagesCalView === "day" ? "timeGridDay"
+            : messagesCalView === "month" ? "dayGridMonth" : "timeGridWeek";
           const calendarNode = messagesCalendar ? (
             <CalendarView
-              key={"msgcal-" + (threadFolder ?? "all")}
+              key={"msgcal-" + (threadFolder ?? "all") + "-" + messagesCalView}
               notes={calNotes}
-              initialView="timeGridWeek"
-              initialDate={upcomingSaturdayIso()}
+              initialView={msgCalFcView}
+              initialDate={messagesCalView === "week" ? upcomingSaturdayIso() : undefined}
               onMoveEvent={updateNoteFrontmatter}
               onEventClick={handleEventClick}
               onRenameEvent={renameEventTitle}
               onCreate={promptCreate}
-              currentView="week"
-              onSelectView={setView}
+              currentView={messagesCalView}
+              selectableViews={["day", "week", "month"]}
+              onSelectView={(v) => setMessagesCalView(v)}
             />
           ) : null;
 

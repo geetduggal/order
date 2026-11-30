@@ -9,12 +9,12 @@
 // Purely presentational: the parent derives all data + the detail/calendar nodes.
 
 import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import {
-  ChevronLeft, ImagePlus, ArrowUp, MessageSquare, Image as ImageIcon,
+  ChevronLeft, ChevronDown, ImagePlus, ArrowUp, MessageSquare, Image as ImageIcon,
   FileText, Filter as FilterIcon, X as XIcon, Settings as SettingsIcon,
   CalendarDays, Sparkles,
 } from "lucide-react";
-import { FolderPicker } from "./Card";
 
 export interface Conversation {
   ref: string;
@@ -99,24 +99,38 @@ function Composer({ folder, availableFolders, recentFolders, placeholder, onText
   };
   return (
     <div className="msg-composer-wrap">
-      {availableFolders && (
-        <div className="msg-composer-dest">
-          <span className="msg-composer-dest-label">To</span>
-          <FolderPicker
-            current={dest || null}
-            available={availableFolders}
-            open={pickOpen}
-            query={pickQuery}
-            onOpen={() => { setPickQuery(""); setPickOpen(true); }}
-            onClose={() => setPickOpen(false)}
-            onQueryChange={setPickQuery}
-            onAssign={async (name) => { setPickOpen(false); if (name) setDest(name); }}
-            recents={recentFolders}
-            inline
-          />
-        </div>
-      )}
       <div className="msg-composer">
+        {availableFolders && (
+          <div className="msg-dest">
+            <button type="button" className="msg-dest-btn" onClick={() => { setPickQuery(""); setPickOpen(true); }} aria-expanded={pickOpen} title={`Send to ${dest || "…"}`}>
+              <span className="msg-dest-dot" style={{ background: (availableFolders.find((f) => f.name === dest)?.color) }} />
+              <span className="msg-dest-name">{dest || "Folder…"}</span>
+              <ChevronDown size={13} strokeWidth={2} />
+            </button>
+            {pickOpen && createPortal(
+              <div className="msg-dest-backdrop" onClick={() => setPickOpen(false)}>
+                <div className="msg-dest-sheet" onClick={(e) => e.stopPropagation()}>
+                  <div className="msg-dest-sheet-head">
+                    <span>Send to…</span>
+                    <button type="button" className="msg-dest-sheet-close" onClick={() => setPickOpen(false)} aria-label="Close"><XIcon size={16} strokeWidth={2.2} /></button>
+                  </div>
+                  <input className="msg-dest-search" placeholder="Filter folders…" value={pickQuery} onChange={(e) => setPickQuery(e.target.value)} />
+                  <div className="msg-dest-list">
+                    {availableFolders
+                      .filter((f) => !pickQuery.trim() || f.name.toLowerCase().includes(pickQuery.trim().toLowerCase()))
+                      .map((f) => (
+                        <button key={f.name} type="button" className={"msg-dest-opt" + (f.name === dest ? " is-on" : "")} onClick={() => { setDest(f.name); setPickOpen(false); }}>
+                          <span className="msg-dest-dot" style={{ background: f.color }} />
+                          <span className="msg-dest-name">{f.name}</span>
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              </div>,
+              document.body,
+            )}
+          </div>
+        )}
         {onChat && (
           <button type="button" className={"msg-ai-toggle" + (ai ? " is-on" : "")} onClick={() => setAi((v) => !v)} title={ai ? "AI chat on — a send starts an agent chat" : "Start an AI chat"} aria-pressed={ai}>
             <Sparkles size={16} strokeWidth={2} />
@@ -193,18 +207,10 @@ export function MessagesView({
   const showThread = !!openFolder && (wide || !rightOpen);
   const showRight = rightOpen;
 
-  const segmented = (
-    <div className="msg-segmented" role="tablist" aria-label="View">
-      <button type="button" role="tab" aria-selected className="is-on" onClick={() => onBack()}>Messages</button>
-      <button type="button" role="tab" aria-selected={false} onClick={() => onSelectView("pile")}>Grid</button>
-      <button type="button" role="tab" aria-selected={false} onClick={() => onSelectView("week")}>Calendar</button>
-    </div>
-  );
-
   const foldersCol = showFolders && (
     <div className="msg-col msg-col-folders">
       <div className="messages-head">
-        {!wide ? segmented : <span className="msg-col-title">Folders</span>}
+        <span className="msg-col-title">Folders</span>
         <button type="button" className={"msg-filter-btn" + (fArea || fCategory || fQuery ? " is-on" : "")} onClick={() => setFOpen((v) => !v)} aria-label="Filter folders"><FilterIcon size={16} strokeWidth={2} /></button>
         <button type="button" className={"msg-filter-btn" + (calendarOn && !openFolder ? " is-on" : "")} onClick={onToggleCalendar} aria-label="Calendar"><CalendarDays size={16} strokeWidth={2} /></button>
         <button type="button" className="msg-filter-btn" onClick={onOpenSettings} aria-label="Settings"><SettingsIcon size={16} strokeWidth={2} /></button>
@@ -233,7 +239,7 @@ export function MessagesView({
       </div>
       {frontierFolder && (
         <Composer folder={frontierFolder} availableFolders={availableFolders} recentFolders={recentFolders}
-          placeholder={`Capture to ${frontierFolder}…`} onText={(t, f) => onCompose(t, f)} onFile={(f, fl) => onComposeFile(f, fl)} />
+          placeholder="Capture…" onText={(t, f) => onCompose(t, f)} onFile={(f, fl) => onComposeFile(f, fl)} />
       )}
     </div>
   );
@@ -274,6 +280,10 @@ export function MessagesView({
       <div className="messages-detail-head">
         <button type="button" className="msg-back" onClick={calendarOn ? onToggleCalendar : onCloseDetail} aria-label="Close"><ChevronLeft size={18} strokeWidth={2} /></button>
         {calendarOn && <span className="msg-detail-label">{openFolder ? `Calendar · ${openFolder}` : "Calendar"}</span>}
+        <span className="msg-detail-spacer" />
+        <button type="button" className="msg-detail-close" onClick={calendarOn ? onToggleCalendar : onCloseDetail} aria-label={calendarOn ? "Close calendar" : "Close note"}>
+          <XIcon size={16} strokeWidth={2.2} />
+        </button>
       </div>
       <div className="messages-detail-body" key={calendarOn ? "cal" : (detailPath ?? "none")}>
         {calendarOn ? calendarNode : detailNode}

@@ -73,6 +73,10 @@ interface Props {
   /** Switch to a different calendar view. Routed to the parent so
    *  state stays in CardGrid / ViewerApp. */
   onSelectView?: (v: "day" | "week" | "month" | "year" | "season") => void;
+  /** Which view tabs to offer in the switcher. Defaults to all five; the
+   *  embedded messages-pane calendar passes a subset (day/week/month) since
+   *  year/season are separate full-screen components. */
+  selectableViews?: readonly ("day" | "week" | "month" | "year" | "season")[];
   /** Called with an ISO date string when the user clicks the per-day
    *  import icon in Day / Week time-grid headers (Google). */
   onImportDay?: (dateIso: string) => void;
@@ -586,6 +590,7 @@ export const CalendarView = forwardRef<CalendarViewHandle, Props>(function Calen
 
   const isWeek = initialView === "timeGridWeek";
   const { currentView, onSelectView } = props;
+  const viewTabs = props.selectableViews ?? (["day", "week", "month", "year", "season"] as const);
 
   return (
     <div className={`fc-shell${isWeek ? " fc-shell-week" : ""}${isTimeGrid ? " fc-shell-timegrid" : ""}`} ref={shellRef}>
@@ -632,7 +637,7 @@ export const CalendarView = forwardRef<CalendarViewHandle, Props>(function Calen
         </button>
         {onSelectView && currentView && (
           <div className="fc-view-switch" role="tablist" aria-label="Calendar view">
-            {(["day", "week", "month", "year", "season"] as const).map((v) => (
+            {viewTabs.map((v) => (
               <button
                 key={v}
                 type="button"
