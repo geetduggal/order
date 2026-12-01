@@ -18,7 +18,7 @@ export interface SectionCell {
 }
 
 export function NotebookSection({
-  sectionRef, centerpiece, notes, batch = 14, divider = true, collapseSignal = 0, scrollTarget = null,
+  sectionRef, centerpiece, notes, batch = 14, divider = true, collapseSignal = 0, scrollTarget = null, expandSignal = 0,
 }: {
   /** Folder ref — anchors the section for pill click-to-jump. */
   sectionRef: string;
@@ -38,12 +38,17 @@ export function NotebookSection({
    *  to what its scroll-target effect queries for, so a single string
    *  pass-through covers both desktop (path) and viewer (ref) hosts. */
   scrollTarget?: string | null;
+  /** Bump to reveal EVERY note at once (e.g. a "scroll to the bottom of
+   *  the folder" control that needs all cards mounted). */
+  expandSignal?: number;
 }) {
   const [gridEl, setGridEl] = useState<HTMLDivElement | null>(null);
   useGridLayout(gridEl);
   const [shown, setShown] = useState(batch);
   // Collapse back to the first batch whenever the signal changes.
   useEffect(() => { setShown(batch); }, [collapseSignal, batch]);
+  // Reveal everything when asked (skip the first render's 0 default).
+  useEffect(() => { if (expandSignal) setShown(notes.length); }, [expandSignal, notes.length]);
 
   // Auto-extend `shown` so a navigation target (calendar Open,
   // palette pick, newly-created note past the first batch) actually

@@ -27,5 +27,24 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<!-- Accept images shared into Order (share sheet → "Copy to Order" / Open
+	     in). iOS copies the picked image into the app's Inbox and launches
+	     Order with a file:// URL; the deep-link handler reads it and the UI
+	     offers a Notable Folder to file it under. iOS-only; ignored on macOS. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Image</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.image</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

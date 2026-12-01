@@ -21,6 +21,19 @@ pub struct AppState {
     pub vault_path: Mutex<Option<String>>,
 }
 
+/// Images handed to Order via the iOS share sheet / "Copy to Order" land here
+/// (name + base64 bytes) until the frontend picks them up. Buffered in state so
+/// a share that COLD-LAUNCHES the app isn't lost before the webview's listener
+/// is ready — the frontend drains this on startup AND listens for live events.
+#[derive(Default)]
+pub struct SharedInbox(pub Mutex<Vec<serde_json::Value>>);
+
+#[tauri::command]
+fn drain_shared_images(state: tauri::State<SharedInbox>) -> Vec<serde_json::Value> {
+    let mut v = state.0.lock().unwrap();
+    std::mem::take(&mut *v)
+}
+
 /// Read `_zoom=X` from a vaultasset query string (clamped to a sane range).
 fn parse_zoom(query: &str) -> Option<f64> {
     for pair in query.split('&') {
@@ -113,6 +126,7 @@ pub fn run() {
                 .build(),
         )
         .manage(AppState { vault_path: Mutex::new(None) })
+        .manage(SharedInbox::default())
         .manage(gcal::PendingAuth::default())
         .manage(vault_fs::VaultState::default())
         .manage(fts::FtsState::default())
@@ -323,6 +337,7 @@ pub fn run() {
             finance::finance_fetch,
             finance::finance_report,
             finance::finance_report_from_csv,
+            drain_shared_images,
         ])
         .setup(|app| {
             #[cfg(debug_assertions)]
@@ -335,12 +350,44 @@ pub fn run() {
                 app.deep_link().on_open_url(move |event| {
                     for url in event.urls() {
                         let u = url.to_string();
-                        if !(u.contains("code=") || u.contains("state=")) { continue; }
-                        let pending = handle.state::<gcal::PendingAuth>();
-                        let mut slot = pending.0.lock().unwrap();
-                        if slot.is_some() {
-                            let _ = slot.as_ref().unwrap().tx.send(u);
-                            *slot = None;
+                        // OAuth redirect (Google) — hand to the pending-auth slot.
+                        if u.contains("code=") || u.contains("state=") {
+                            let pending = handle.state::<gcal::PendingAuth>();
+                            let mut slot = pending.0.lock().unwrap();
+                            if slot.is_some() {
+                                let _ = slot.as_ref().unwrap().tx.send(u);
+                                *slot = None;
+                            }
+                            continue;
+                        }
+                        // A file handed to Order via the iOS share sheet /
+                        // "Copy to Order". iOS copies it into our Inbox and
+                        // opens the app with a file:// URL. Read image bytes,
+                        // base64 them, buffer in SharedInbox, and notify the UI
+                        // (which shows a folder picker and imports).
+                        if url.scheme() == "file" {
+                            if let Ok(path) = url.to_file_path() {
+                                let is_img = path.extension().and_then(|e| e.to_str()).map(|e| {
+                                    matches!(e.to_ascii_lowercase().as_str(),
+                                        "png"|"jpg"|"jpeg"|"gif"|"heic"|"heif"|"webp"|"bmp"|"tiff"|"tif")
+                                }).unwrap_or(false);
+                                if is_img {
+                                    if let Ok(bytes) = std::fs::read(&path) {
+                                        use base64::Engine;
+                                        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                                        let name = path.file_name().and_then(|s| s.to_str())
+                                            .unwrap_or("Image").to_string();
+                                        let item = serde_json::json!({ "name": name, "data": data });
+                                        if let Some(inbox) = handle.try_state::<SharedInbox>() {
+                                            inbox.0.lock().unwrap().push(item.clone());
+                                        }
+                                        use tauri::Emitter;
+                                        let _ = handle.emit("shared-image", item);
+                                        // Best-effort cleanup of the Inbox copy.
+                                        let _ = std::fs::remove_file(&path);
+                                    }
+                                }
+                            }
                         }
                     }
                 });

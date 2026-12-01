@@ -788,6 +788,14 @@ input, textarea, select { outline: none; box-shadow: none; }
   font-size: calc(17px * var(--text-scale, 1));
   line-height: 1.75;
 }
+/* Lift the full-screen card off the soft keyboard (iOS) and trim the generous
+   bottom reading margin so an editing caret sits close to the keys instead of
+   floating above a big gap. --kb is 0 unless a keyboard is showing. */
+.order-card.is-fullscreen {
+  bottom: var(--kb, 0px);
+  scroll-padding-bottom: 16px;
+  padding-bottom: calc(env(safe-area-inset-bottom) + 20px);
+}
 /* Respect the user's OS-level "reduce motion" preference but only
    reduce duration, not eliminate the animation entirely — they're
    the visual signal we rely on. */
@@ -6223,6 +6231,14 @@ body.is-tile-dragging * {
 }
 @keyframes cmdk-fade { from { opacity: 0; } to { opacity: 1; } }
 
+.cmdk-notice {
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--royal);
+  background: color-mix(in srgb, var(--royal) 10%, var(--bg));
+  border-bottom: 1px solid var(--rule);
+}
 .cmdk-panel {
   zoom: var(--text-scale, 1); /* #29b: modal text tracks app zoom */
   width: min(560px, 92vw);
@@ -8797,12 +8813,78 @@ body.settings-open { overflow: hidden; }
 .msg-col-folders { flex: 0 0 300px; }
 .messages-view.only-folders .msg-col-folders { flex: 1 1 auto; max-width: 620px; margin: 0 auto; border-right: none; }
 .msg-col-thread { flex: 1 1 380px; }
+/* Calendar / masonry takeover sits where the thread was (main area). */
+.msg-col-takeover { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.msg-col-takeover .messages-detail-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 12px; }
+/* Fill mode: the calendar shell fills the pane (flex column), FullCalendar
+   takes the space left under its own controls. No window-relative measuring,
+   no dock reservation — so it uses the whole screen. */
+.fc-shell-fill { flex: 1 1 auto; min-height: 0; height: 100%; display: flex; flex-direction: column; padding-top: 0; margin-top: 0; }
+.fc-shell-fill > .fc { flex: 1 1 auto; min-height: 0; }
+/* In the messages takeover the surrounding header already handles the notch,
+   so the calendar's own controls shouldn't carry a safe-area sticky offset or
+   float — keep them flush at the top (kills the big gap above the controls). */
+.msg-col-takeover .fc-shell { --fc-safe-top: 0px; }
+.msg-col-takeover .fc-top-controls { position: static; top: auto; }
 .msg-col-detail { flex: 2 1 0; min-width: 0; background: var(--bg); }
-/* Phone: a single column fills; detail overlays full-screen. */
+/* A single note is ALWAYS full-screen (even on desktop); the calendar/masonry
+   takeover goes full-screen on a phone. The flag is set by MessagesView.
+   Fixed + inset:0 pins the box to the VIEWPORT (not whatever offset the flow
+   gives it), so it fills the screen top-to-bottom. `bottom: var(--kb)` lifts it
+   off the soft keyboard — --kb is 0 unless a keyboard is showing. */
+.msg-col-detail.is-fullscreen,
+.msg-col-takeover.is-fullscreen { position: fixed; left: 0; right: 0; top: var(--vvt, 0px); height: var(--vvh, 100dvh); z-index: 250; background: var(--bg); display: flex; flex-direction: column; }
+/* Clear the status bar / notch at the top of a full-screen surface. */
+.msg-col-detail.is-fullscreen .messages-head,
+.msg-col-detail.is-fullscreen .messages-detail-head,
+.msg-col-takeover.is-fullscreen .messages-head,
+.msg-col-takeover.is-fullscreen .messages-detail-head { padding-top: calc(8px + env(safe-area-inset-top)); }
+.msg-col-detail.is-fullscreen .messages-detail-body { padding-bottom: 8px; scroll-padding-bottom: 16px; }
+/* A note opened on its own reads like a full page: the card fills the width,
+   sheds its card chrome, and uses the full-screen reading type scale. */
+.msg-col-detail.is-fullscreen .messages-detail-body > .order-card {
+  max-width: none; width: 100%; margin: 0; border: none; box-shadow: none; background: transparent;
+}
+.msg-col-detail.is-fullscreen .messages-detail-body .milkdown-host .ProseMirror {
+  font-size: calc(17px * var(--text-scale, 1)); line-height: 1.75;
+}
+/* Phone: a single column fills. PIN the view to the visual viewport (fixed +
+   top/height from visualViewport) so the keyboard can't scroll-shift it and
+   the bottom composer stays locked to the keyboard top. */
 @media (max-width: 768px) {
   .msg-col { flex: 1 1 auto !important; border-right: none; }
-  .msg-col-detail.is-fullscreen { position: fixed; inset: 0; z-index: 250; background: var(--bg); }
+  .messages-view {
+    position: fixed; left: 0; right: 0;
+    top: var(--vvt, 0px);
+    height: var(--vvh, calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 16px));
+    padding-top: env(safe-area-inset-top);
+    box-sizing: border-box;
+    z-index: 5;
+  }
 }
+/* Slick, subtle movement: overlays slide + fade in, columns and detail content
+   ease in. Kept short and gentle; disabled under reduced-motion. */
+.msg-col-detail.is-fullscreen, .msg-col-takeover.is-fullscreen { animation: msg-overlay-in 230ms var(--ease-out); }
+@keyframes msg-overlay-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
+.msg-col-thread { animation: msg-col-in 200ms var(--ease-out); }
+@keyframes msg-col-in { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
+.messages-detail-body { animation: msg-fade-in 190ms var(--ease-out); }
+@keyframes msg-fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.msg-conv-row { transition: background-color 0.13s var(--ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  .msg-row, .messages-detail-body, .msg-col-thread,
+  .msg-col-detail.is-fullscreen, .msg-col-takeover.is-fullscreen { animation: none !important; }
+}
+
+/* Masonry (OG Order) grid — capped cards in a plain responsive grid. */
+.msg-masonry { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; align-items: start; padding: 4px; }
+.msg-masonry-cell { min-width: 0; }
+.msg-masonry-cell .order-card { margin-bottom: 0; }
+/* Prev/next note nav in the detail header. */
+.msg-detail-nav { flex: 0 0 auto; display: inline-flex; gap: 2px; }
+.msg-detail-navbtn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; border: none; background: transparent; color: var(--ink-faint); cursor: pointer; }
+.msg-detail-navbtn:hover:not(:disabled) { background: var(--bg-elev); color: var(--ink); }
+.msg-detail-navbtn:disabled { opacity: 0.3; cursor: default; }
 
 /* Header: back / title / filter / segmented */
 .messages-head {
@@ -8849,16 +8931,33 @@ body.settings-open { overflow: hidden; }
 .msg-conv-preview-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Thread */
-.msg-thread { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 6px; padding: 12px; }
-.msg-row { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 680px; text-align: left; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--rule); border-left: 3px solid var(--msg-accent, var(--rule)); background: var(--card-bg, var(--bg-elev)); color: var(--ink); cursor: pointer; }
-.msg-row:hover { border-color: var(--ink-faint); }
+.msg-thread { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; padding: 12px; }
+/* Chat bubbles: each scrap is a soft, teal "sent" bubble aligned to the right —
+   a distinct, contrasting hue from the royal/navy chrome but still muted and
+   easy on the eye. The folder's own color stays the accent dot in the header. */
+.messages-view { --msg-bubble: color-mix(in srgb, var(--teal, #2bb6a0) 20%, var(--card-bg, var(--bg-elev))); --msg-bubble-hi: color-mix(in srgb, var(--teal, #2bb6a0) 32%, var(--card-bg, var(--bg-elev))); }
+.msg-row { display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 82%; text-align: left; padding: 9px 13px; border-radius: 18px 18px 5px 18px; border: none; background: var(--msg-bubble); color: var(--ink); cursor: pointer; transition: background-color 0.14s var(--ease-out), transform 0.1s var(--ease-out); animation: msg-bubble-in 180ms var(--ease-out); }
+.msg-row:hover { background: var(--msg-bubble-hi); }
+.msg-row:active { transform: scale(0.99); }
 .msg-row.is-selected { outline: 2px solid var(--royal); outline-offset: 1px; }
-.msg-row.kind-cover { background: color-mix(in srgb, var(--msg-accent, var(--royal)) 10%, var(--card-bg, var(--bg-elev))); font-weight: 600; }
-.msg-row.kind-pinned { background: color-mix(in srgb, var(--msg-accent, var(--royal)) 6%, var(--card-bg, var(--bg-elev))); }
+.msg-row.kind-cover, .msg-row.kind-pinned { align-self: stretch; width: 100%; max-width: none; border-radius: 12px; background: color-mix(in srgb, var(--msg-accent, var(--royal)) 12%, var(--card-bg, var(--bg-elev))); }
+.msg-row.kind-cover { font-weight: 600; }
+.msg-row.is-editing { background: var(--msg-bubble-hi); cursor: text; }
+.msg-row-edit { flex: 1 1 auto; min-width: 0; border: none; background: transparent; color: var(--ink); font: inherit; font-size: calc(14.5px * var(--text-scale, 1)); outline: none; padding: 0; }
+@keyframes msg-bubble-in { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: none; } }
 .msg-thumb { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 8px; object-fit: cover; }
+/* An image scrap shows the picture large, like a real chat image bubble: the
+   bubble becomes mostly the image with a small caption (filename + time) below. */
+.msg-row.kind-image { flex-direction: column; align-items: stretch; gap: 6px; padding: 5px; max-width: min(76%, 300px); }
+.msg-row.kind-image .msg-thumb { width: 100%; height: auto; max-height: 320px; aspect-ratio: auto; border-radius: 14px; object-fit: cover; }
+.msg-row.kind-image .msg-row-body { padding: 0 7px 3px; }
+/* Image bubbles in the sticky pinned header stay compact (they're pins). */
+.msg-pinned .msg-row.kind-image { flex-direction: row; align-items: center; max-width: none; padding: 9px 13px; }
+.msg-pinned .msg-row.kind-image .msg-thumb { width: 40px; height: 40px; max-height: none; border-radius: 8px; }
 .msg-ficon { flex: 0 0 auto; display: inline-flex; width: 40px; height: 40px; align-items: center; justify-content: center; border-radius: 8px; background: var(--bg-elev); color: var(--ink-faint); }
 .msg-row-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.msg-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(14.5px * var(--text-scale, 1)); }
+.msg-row-title { overflow-wrap: anywhere; font-size: calc(14.5px * var(--text-scale, 1)); line-height: 1.3; }
+.msg-pinned .msg-row-title, .msg-row.kind-cover .msg-row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg-row-meta { display: flex; align-items: center; gap: 6px; }
 .msg-ai { font-size: calc(10px * var(--text-scale, 1)); font-weight: 700; letter-spacing: 0.04em; padding: 1px 6px; border-radius: 999px; background: var(--royal); color: #fff; }
 .msg-tag { font-size: calc(10px * var(--text-scale, 1)); text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-faint); }

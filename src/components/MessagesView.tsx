@@ -8,12 +8,12 @@
 //      folder in a thread). Side-by-side on desktop; one column + back on phone.
 // Purely presentational: the parent derives all data + the detail/calendar nodes.
 
-import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type ReactNode, type CSSProperties, type TouchEvent as RTouchEvent } from "react";
 import { createPortal } from "react-dom";
 import {
-  ChevronLeft, ChevronDown, ImagePlus, ArrowUp, MessageSquare, Image as ImageIcon,
+  ChevronLeft, ChevronRight, ChevronDown, ImagePlus, ArrowUp, MessageSquare, Image as ImageIcon,
   FileText, Filter as FilterIcon, X as XIcon, Settings as SettingsIcon,
-  CalendarDays, Sparkles,
+  CalendarDays, Sparkles, Search as SearchIcon, LayoutGrid, ArrowDownToLine, ArrowUpToLine,
 } from "lucide-react";
 
 export interface Conversation {
@@ -50,6 +50,8 @@ interface Props {
   detailNode: ReactNode;
   calendarOn: boolean;
   calendarNode: ReactNode;
+  masonryOn: boolean;
+  masonryNode: ReactNode;
   wide: boolean;
   onOpenFolder: (ref: string) => void;
   onBack: () => void;
@@ -58,8 +60,12 @@ interface Props {
   onCompose: (text: string, folder?: string) => void;
   onComposeFile: (file: File, folder?: string) => void;
   onComposeChat: (text: string, folder: string) => void;
+  onRenameMessage: (path: string, title: string) => void;
   onToggleCalendar: () => void;
+  onToggleMasonry: () => void;
+  onExpandMasonry: () => void;
   onOpenSettings: () => void;
+  onQuickSwitch: () => void;
   onSelectView: (v: "messages" | "pile" | "week") => void;
 }
 
@@ -157,9 +163,49 @@ function Composer({ folder, availableFolders, recentFolders, placeholder, onText
   );
 }
 
-function MessageRow({ m, selected, onOpen }: { m: Message; selected: boolean; onOpen: () => void }) {
+function MessageRow({ m, selected, editing, onOpen, onStartEdit, onCommitEdit, onCancelEdit }: {
+  m: Message; selected: boolean; editing: boolean; onOpen: () => void;
+  onStartEdit: () => void; onCommitEdit: (title: string) => void; onCancelEdit: () => void;
+}) {
+  const [draft, setDraft] = useState(m.title);
+  useEffect(() => { if (editing) setDraft(m.title); }, [editing, m.title]);
+  // Long-press (phone) → edit; double-click (desktop) → edit. Covers aren't
+  // editable here (renaming a cover renames the folder).
+  const canEdit = m.kind !== "cover";
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressed = useRef(false);
+  const startPress = () => {
+    if (!canEdit) return;
+    longPressed.current = false;
+    pressTimer.current = setTimeout(() => { longPressed.current = true; onStartEdit(); }, 500);
+  };
+  const clearPress = () => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; } };
+
+  if (editing) {
+    return (
+      <div className={"msg-row kind-" + m.kind + " is-editing"} style={{ "--msg-accent": m.color } as CSSProperties}>
+        {m.thumbUrl && <img className="msg-thumb" src={m.thumbUrl} alt="" loading="lazy" />}
+        {!m.thumbUrl && m.kind === "html" && <span className="msg-ficon"><FileText size={16} strokeWidth={2} /></span>}
+        <input
+          className="msg-row-edit"
+          value={draft}
+          autoFocus
+          onChange={(e) => setDraft(e.target.value)}
+          onFocus={(e) => e.currentTarget.select()}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") { e.preventDefault(); onCommitEdit(draft); }
+            else if (e.key === "Escape") { e.preventDefault(); onCancelEdit(); }
+          }}
+          onBlur={() => onCommitEdit(draft)}
+        />
+      </div>
+    );
+  }
   return (
-    <button type="button" className={"msg-row kind-" + m.kind + (selected ? " is-selected" : "")} style={{ "--msg-accent": m.color } as CSSProperties} onClick={onOpen}>
+    <button type="button" className={"msg-row kind-" + m.kind + (selected ? " is-selected" : "")} style={{ "--msg-accent": m.color } as CSSProperties}
+      onClick={() => { if (longPressed.current) { longPressed.current = false; return; } onOpen(); }}
+      onDoubleClick={canEdit ? (e) => { e.preventDefault(); onStartEdit(); } : undefined}
+      onTouchStart={startPress} onTouchEnd={clearPress} onTouchMove={clearPress} onContextMenu={(e) => { if (canEdit) e.preventDefault(); }}>
       {m.thumbUrl && <img className="msg-thumb" src={m.thumbUrl} alt="" loading="lazy" />}
       {!m.thumbUrl && m.kind === "html" && <span className="msg-ficon"><FileText size={16} strokeWidth={2} /></span>}
       <span className="msg-row-body">
@@ -176,11 +222,37 @@ function MessageRow({ m, selected, onOpen }: { m: Message; selected: boolean; on
 
 export function MessagesView({
   openFolder, openFolderColor, frontierFolder, conversations, areas, categories, messages,
-  availableFolders, recentFolders, detailPath, detailNode, calendarOn, calendarNode, wide,
+  availableFolders, recentFolders, detailPath, detailNode, calendarOn, calendarNode,
+  masonryOn, masonryNode, wide,
   onOpenFolder, onBack, onOpenNote, onCloseDetail, onCompose, onComposeFile, onComposeChat,
-  onToggleCalendar, onOpenSettings, onSelectView,
+  onRenameMessage, onToggleCalendar, onToggleMasonry, onExpandMasonry, onOpenSettings, onQuickSwitch, onSelectView,
 }: Props) {
   const threadRef = useRef<HTMLDivElement>(null);
+  const [editingPath, setEditingPath] = useState<string | null>(null);
+  const rowEditProps = (m: Message) => ({
+    editing: editingPath === m.path,
+    onStartEdit: () => setEditingPath(m.path),
+    onCommitEdit: (title: string) => { setEditingPath(null); const t = title.trim(); if (t && t !== m.title) onRenameMessage(m.path, t); },
+    onCancelEdit: () => setEditingPath(null),
+  });
+  const takeoverBodyRef = useRef<HTMLDivElement>(null);
+  // When the masonry takeover mounts, its cards load their bodies async; nudge
+  // the grid-layout engine to re-measure once they've painted so the masonry
+  // row-spans aren't frozen at the empty/0-height first measure.
+  useEffect(() => {
+    if (!masonryOn) return;
+    const t1 = setTimeout(() => window.dispatchEvent(new Event("resize")), 120);
+    const t2 = setTimeout(() => window.dispatchEvent(new Event("resize")), 500);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, [masonryOn, openFolder]);
+  const scrollThreadBottom = () => { const el = threadRef.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }); };
+  const scrollThreadTop = () => { const el = threadRef.current; if (el) el.scrollTo({ top: 0, behavior: "smooth" }); };
+  const scrollMasonryTop = () => { const el = takeoverBodyRef.current; if (el) el.scrollTo({ top: 0, behavior: "smooth" }); };
+  const scrollMasonryBottom = () => {
+    onExpandMasonry();
+    // Let the newly-revealed cards mount + the masonry relayout before scrolling.
+    setTimeout(() => { const el = takeoverBodyRef.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }); }, 220);
+  };
 
   const [fOpen, setFOpen] = useState(false);
   const [fQuery, setFQuery] = useState("");
@@ -200,17 +272,49 @@ export function MessagesView({
   const stream = messages.filter((m) => m.kind !== "cover" && m.kind !== "pinned")
     .filter((m) => (!sQuery.trim() || m.title.toLowerCase().includes(sQuery.trim().toLowerCase())) && (sKinds.size === 0 || sKinds.has(KIND_BUCKET[m.kind])));
 
-  useEffect(() => { const el = threadRef.current; if (el) el.scrollTop = el.scrollHeight; }, [openFolder, stream.length]);
+  // Always land at the bottom (newest) when a folder opens or its content
+  // changes. A single assignment races image/layout settling, so pin across a
+  // couple of frames AND keep pinned while the content box grows (thumbnails,
+  // async body) via a ResizeObserver — until the user scrolls up themselves.
+  const stickBottomRef = useRef(true);
+  useEffect(() => {
+    const el = threadRef.current;
+    if (!el) return;
+    stickBottomRef.current = true;
+    const pin = () => { if (stickBottomRef.current) el.scrollTop = el.scrollHeight; };
+    pin();
+    const r1 = requestAnimationFrame(() => { pin(); requestAnimationFrame(pin); });
+    const onScroll = () => {
+      // Within ~24px of the bottom counts as "stuck"; scrolling up releases it.
+      stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(pin) : null;
+    if (ro) { ro.observe(el); for (const c of Array.from(el.children)) ro.observe(c); }
+    return () => { cancelAnimationFrame(r1); el.removeEventListener("scroll", onScroll); ro?.disconnect(); };
+  }, [openFolder, stream.length]);
 
-  const rightOpen = calendarOn || detailPath != null;
-  const showFolders = wide || !openFolder;
-  const showThread = !!openFolder && (wide || !rightOpen);
-  const showRight = rightOpen;
+  // Ordered note paths for swipe navigation in the full-screen detail (pinned
+  // header first, then the chronological stream — the visible order).
+  const navPaths = messages.map((m) => m.path);
+  const navIndex = detailPath ? navPaths.indexOf(detailPath) : -1;
+  const goPrevNote = () => { if (navIndex > 0) onOpenNote(navPaths[navIndex - 1]); };
+  const goNextNote = () => { if (navIndex >= 0 && navIndex < navPaths.length - 1) onOpenNote(navPaths[navIndex + 1]); };
+
+  // Calendar / masonry REPLACE the message thread (they take its place in the
+  // main area) rather than opening as an extra column beside it. A single note
+  // is a full-screen overlay. The folders list stays as left-nav on desktop.
+  const takeover = calendarOn || masonryOn;
+  const noteDetail = detailPath != null && !takeover;
+  const showFolders = wide ? !noteDetail : (!openFolder && !takeover && !noteDetail);
+  const showThread = !!openFolder && !takeover && (wide || !noteDetail);
+  const showTakeover = takeover;
 
   const foldersCol = showFolders && (
     <div className="msg-col msg-col-folders">
       <div className="messages-head">
         <span className="msg-col-title">Folders</span>
+        <button type="button" className="msg-filter-btn" onClick={onQuickSwitch} aria-label="Quick switch folder"><SearchIcon size={16} strokeWidth={2} /></button>
         <button type="button" className={"msg-filter-btn" + (fArea || fCategory || fQuery ? " is-on" : "")} onClick={() => setFOpen((v) => !v)} aria-label="Filter folders"><FilterIcon size={16} strokeWidth={2} /></button>
         <button type="button" className={"msg-filter-btn" + (calendarOn && !openFolder ? " is-on" : "")} onClick={onToggleCalendar} aria-label="Calendar"><CalendarDays size={16} strokeWidth={2} /></button>
         <button type="button" className="msg-filter-btn" onClick={onOpenSettings} aria-label="Settings"><SettingsIcon size={16} strokeWidth={2} /></button>
@@ -249,8 +353,12 @@ export function MessagesView({
       <div className="messages-head">
         {!wide && <button type="button" className="msg-back" onClick={onBack} aria-label="Back to folders"><ChevronLeft size={18} strokeWidth={2} /></button>}
         <span className="msg-thread-title"><span className="msg-conv-dot" style={{ background: openFolderColor }} />{openFolder}</span>
+        <button type="button" className="msg-filter-btn" onClick={onQuickSwitch} aria-label="Quick switch folder"><SearchIcon size={16} strokeWidth={2} /></button>
+        <button type="button" className="msg-filter-btn" onClick={scrollThreadTop} aria-label="Scroll to top"><ArrowUpToLine size={16} strokeWidth={2} /></button>
+        <button type="button" className="msg-filter-btn" onClick={scrollThreadBottom} aria-label="Scroll to bottom"><ArrowDownToLine size={16} strokeWidth={2} /></button>
         <button type="button" className={"msg-filter-btn" + (sQuery || sKinds.size ? " is-on" : "")} onClick={() => setSOpen((v) => !v)} aria-label="Filter scraps"><FilterIcon size={16} strokeWidth={2} /></button>
         <button type="button" className={"msg-filter-btn" + (calendarOn ? " is-on" : "")} onClick={onToggleCalendar} aria-label="Calendar for this folder"><CalendarDays size={16} strokeWidth={2} /></button>
+        <button type="button" className={"msg-filter-btn" + (masonryOn ? " is-on" : "")} onClick={onToggleMasonry} aria-label="Masonry view of this folder"><LayoutGrid size={16} strokeWidth={2} /></button>
       </div>
       {sOpen && (
         <div className="msg-filter">
@@ -263,39 +371,79 @@ export function MessagesView({
       )}
       {pinned.length > 0 && (
         <div className="msg-pinned">
-          {pinned.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} onOpen={() => onOpenNote(m.path)} />)}
+          {pinned.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} onOpen={() => onOpenNote(m.path)} {...rowEditProps(m)} />)}
         </div>
       )}
       <div className="msg-thread" ref={threadRef}>
         {stream.length === 0 && <div className="msg-empty">No scraps yet. Say something below.</div>}
-        {stream.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} onOpen={() => onOpenNote(m.path)} />)}
+        {stream.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} onOpen={() => onOpenNote(m.path)} {...rowEditProps(m)} />)}
       </div>
       <Composer folder={openFolder} placeholder={`Message ${openFolder}…`}
         onText={(t) => onCompose(t, openFolder)} onFile={(f) => onComposeFile(f, openFolder)} onChat={(t) => onComposeChat(t, openFolder)} />
     </div>
   );
 
-  const rightCol = showRight && (
-    <div className={"msg-col msg-col-detail" + (wide ? "" : " is-fullscreen")}>
+  const closeTakeover = calendarOn ? onToggleCalendar : onToggleMasonry;
+  const takeoverLabel = calendarOn ? (openFolder ? `Calendar · ${openFolder}` : "Calendar")
+    : (openFolder ? `Grid · ${openFolder}` : "Grid");
+  // Calendar / masonry take the thread's place in the main area.
+  const takeoverCol = showTakeover && (
+    <div className={"msg-col msg-col-takeover" + (!wide ? " is-fullscreen" : "")}>
+      <div className="messages-head">
+        <button type="button" className="msg-back" onClick={closeTakeover} aria-label="Back to messages"><ChevronLeft size={18} strokeWidth={2} /></button>
+        <span className="msg-thread-title">{takeoverLabel}</span>
+        <button type="button" className="msg-filter-btn" onClick={onQuickSwitch} aria-label="Quick switch folder"><SearchIcon size={16} strokeWidth={2} /></button>
+        {masonryOn && <button type="button" className="msg-filter-btn" onClick={scrollMasonryTop} aria-label="Scroll to top of folder"><ArrowUpToLine size={16} strokeWidth={2} /></button>}
+        {masonryOn && <button type="button" className="msg-filter-btn" onClick={scrollMasonryBottom} aria-label="Scroll to bottom of folder"><ArrowDownToLine size={16} strokeWidth={2} /></button>}
+        <button type="button" className="msg-detail-close" onClick={closeTakeover} aria-label="Back to messages"><XIcon size={16} strokeWidth={2.2} /></button>
+      </div>
+      <div className="messages-detail-body" ref={takeoverBodyRef} key={calendarOn ? "cal" : "grid"}>
+        {calendarOn ? calendarNode : masonryNode}
+      </div>
+    </div>
+  );
+
+  // Swipe left/right to move between notes (full-screen note only). A mostly-
+  // horizontal drag past the threshold flips to the prev/next scrap.
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  const onTouchStart = (e: RTouchEvent) => { const t = e.touches[0]; touch.current = { x: t.clientX, y: t.clientY }; };
+  const onTouchEnd = (e: RTouchEvent) => {
+    const s = touch.current; touch.current = null;
+    if (!s) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - s.x, dy = t.clientY - s.y;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    if (dx < 0) goNextNote(); else goPrevNote();
+  };
+  // A single note is ALWAYS a full-screen overlay (even on desktop).
+  const noteCol = noteDetail && (
+    <div className="msg-col msg-col-detail is-fullscreen">
       <div className="messages-detail-head">
-        <button type="button" className="msg-back" onClick={calendarOn ? onToggleCalendar : onCloseDetail} aria-label="Close"><ChevronLeft size={18} strokeWidth={2} /></button>
-        {calendarOn && <span className="msg-detail-label">{openFolder ? `Calendar · ${openFolder}` : "Calendar"}</span>}
+        <button type="button" className="msg-back" onClick={onCloseDetail} aria-label="Close"><ChevronLeft size={18} strokeWidth={2} /></button>
         <span className="msg-detail-spacer" />
-        <button type="button" className="msg-detail-close" onClick={calendarOn ? onToggleCalendar : onCloseDetail} aria-label={calendarOn ? "Close calendar" : "Close note"}>
+        {navPaths.length > 1 && (
+          <span className="msg-detail-nav">
+            <button type="button" className="msg-detail-navbtn" onClick={goPrevNote} disabled={navIndex <= 0} aria-label="Previous note"><ChevronLeft size={16} strokeWidth={2.2} /></button>
+            <button type="button" className="msg-detail-navbtn" onClick={goNextNote} disabled={navIndex < 0 || navIndex >= navPaths.length - 1} aria-label="Next note"><ChevronRight size={16} strokeWidth={2.2} /></button>
+          </span>
+        )}
+        <button type="button" className="msg-filter-btn" onClick={onQuickSwitch} aria-label="Quick switch folder"><SearchIcon size={16} strokeWidth={2} /></button>
+        <button type="button" className="msg-detail-close" onClick={onCloseDetail} aria-label="Close note">
           <XIcon size={16} strokeWidth={2.2} />
         </button>
       </div>
-      <div className="messages-detail-body" key={calendarOn ? "cal" : (detailPath ?? "none")}>
-        {calendarOn ? calendarNode : detailNode}
+      <div className="messages-detail-body" key={detailPath ?? "none"} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+        {detailNode}
       </div>
     </div>
   );
 
   return (
-    <div className={"messages-view" + (wide && !openFolder && !rightOpen ? " only-folders" : "")}>
+    <div className={"messages-view" + (wide && !openFolder && !takeover && !noteDetail ? " only-folders" : "")}>
       {foldersCol}
       {threadCol}
-      {rightCol}
+      {takeoverCol}
+      {noteCol}
     </div>
   );
 }

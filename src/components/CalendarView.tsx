@@ -77,6 +77,9 @@ interface Props {
    *  embedded messages-pane calendar passes a subset (day/week/month) since
    *  year/season are separate full-screen components. */
   selectableViews?: readonly ("day" | "week" | "month" | "year" | "season")[];
+  /** Fill the parent container (flex) instead of measuring a window-relative
+   *  height. Used by the embedded messages calendar so it fills the pane. */
+  fill?: boolean;
   /** Called with an ISO date string when the user clicks the per-day
    *  import icon in Day / Week time-grid headers (Google). */
   onImportDay?: (dateIso: string) => void;
@@ -593,7 +596,7 @@ export const CalendarView = forwardRef<CalendarViewHandle, Props>(function Calen
   const viewTabs = props.selectableViews ?? (["day", "week", "month", "year", "season"] as const);
 
   return (
-    <div className={`fc-shell${isWeek ? " fc-shell-week" : ""}${isTimeGrid ? " fc-shell-timegrid" : ""}`} ref={shellRef}>
+    <div className={`fc-shell${isWeek ? " fc-shell-week" : ""}${isTimeGrid ? " fc-shell-timegrid" : ""}${props.fill ? " fc-shell-fill" : ""}`} ref={shellRef}>
       <div className="fc-top-controls">
         {isWeek && (
           <div className="fc-week-day-picker" role="group" aria-label="Visible days of the week">
@@ -678,7 +681,7 @@ export const CalendarView = forwardRef<CalendarViewHandle, Props>(function Calen
         nowIndicator
         firstDay={isWeek ? weekFirstDay : 0}
         hiddenDays={isWeek ? weekHidden : undefined}
-        height={calHeight}
+        height={props.fill ? "100%" : calHeight}
         // Touch-friendly: drop FC's 1000ms long-press to 250ms so dragging
         // an event or selecting a range with a finger feels responsive.
         // Mouse drags are unaffected (long-press only applies to touch).

@@ -39,9 +39,12 @@ interface Props {
   /** Open full-text search (search the TEXT inside notes). When provided, a
    *  subtle button appears on the right of the input bar. */
   onOpenFullText?: () => void;
+  /** Optional banner shown at the top (e.g. when picking a destination for a
+   *  shared image). Repurposes the palette as a one-shot folder picker. */
+  notice?: string;
 }
 
-export function CommandPalette({ folders, selected, onToggle, onClose, recents, extras, placements, onCreateFolder, onOpenFullText }: Props) {
+export function CommandPalette({ folders, selected, onToggle, onClose, recents, extras, placements, onCreateFolder, onOpenFullText, notice }: Props) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   // When set, the palette is in its two-step "create folder" placement mode.
@@ -192,6 +195,7 @@ export function CommandPalette({ folders, selected, onToggle, onClose, recents, 
         onMouseMove={() => { mouseMovedRef.current = true; }}
         onKeyDown={onKeyDown}
       >
+        {notice && <div className="cmdk-notice">{notice}</div>}
         {creating ? (
           <div className="cmdk-create">
             <div className="cmdk-create-title">New folder <strong>{creating.name}</strong></div>
