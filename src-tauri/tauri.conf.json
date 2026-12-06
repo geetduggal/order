@@ -57,7 +57,8 @@
     },
     "iOS": {
       "developmentTeam": "93AB46Q3G7",
-      "infoPlist": "Info.plist"
+      "infoPlist": "Info.plist",
+      "minimumSystemVersion": "15.0"
     }
   }
 }

@@ -90,6 +90,7 @@ import { getBadgeEnabled, setBadgeEnabled as persistBadgeEnabled, badgeRequestPe
 import { slugify, dedupeSlug } from "../lib/slug";
 import { prerenderPages } from "../lib/prerender";
 import { vaultDir, embeddedImageFiles, isImagePath, assetUrl } from "../lib/attachments";
+import { youtubeId } from "../lib/youtube";
 import { MessagesView, type Conversation, type Message } from "./MessagesView";
 import { FilterPillStack } from "./FilterPillStack";
 import { NotebookSection, type SectionCell } from "./NotebookSection";
@@ -111,7 +112,10 @@ const SIDEBAR_OPEN_KEY = "order.sidebar.open";
 // persisted "open" is honored there, and closing/opening on mobile doesn't
 // overwrite the desktop preference. On desktop it's shown by default and sticks.
 function isNarrowScreen(): boolean {
-  return typeof window !== "undefined" && window.innerWidth <= 640;
+  // Match the messages/wide-layout breakpoint (769px) so a large phone or
+  // foldable (e.g. 641–768px wide) stays in single-column "phone" mode with the
+  // sidebar CLOSED, instead of auto-opening it over the messages view.
+  return typeof window !== "undefined" && window.innerWidth < 769;
 }
 function readSidebarOpen(): boolean {
   if (isNarrowScreen()) return false;
@@ -658,13 +662,14 @@ export function CardGrid() {
    *  card mid-edit). Cleared when the user picks a different card or
    *  the focused note is gone (deleted / out of view). */
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
-  // Fullscreen image viewer (zoom + copy), opened by clicking an embedded note
-  // image (MilkdownSurface dispatches order:view-image).
-  const [viewImageUrl, setViewImageUrl] = useState<string | null>(null);
+  // Full-screen image viewer (pinch/double-tap zoom, swipe between images).
+  // A gallery of URLs + the current index; a single embedded-note image
+  // (MilkdownSurface dispatches order:view-image) opens as a gallery of one.
+  const [viewGallery, setViewGallery] = useState<{ urls: string[]; index: number } | null>(null);
   useEffect(() => {
     const on = (e: Event) => {
       const url = (e as CustomEvent<{ url: string }>).detail?.url;
-      if (url) setViewImageUrl(url);
+      if (url) setViewGallery({ urls: [url], index: 0 });
     };
     window.addEventListener("order:view-image", on as EventListener);
     return () => window.removeEventListener("order:view-image", on as EventListener);
@@ -2293,7 +2298,7 @@ export function CardGrid() {
   }, [handleChangeVault, loadErrorPath, pickVaultIos]);
   // Forward-ref to createNote so Cmd+N can invoke it from the keyboard
   // useEffect above the declaration site without a TS forward-ref error.
-  const createNoteRef = useRef<((p: Frontmatter, opts?: { open?: boolean }) => Promise<string | null>) | null>(null);
+  const createNoteRef = useRef<((p: Frontmatter, opts?: { open?: boolean; body?: string }) => Promise<string | null>) | null>(null);
   const promptCreateRef = useRef<((p: Frontmatter) => Promise<void>) | null>(null);
   // Forward-ref so the keyboard handler (declared above resetToDefault)
   // can invoke the latest version for Cmd+'.
@@ -3119,11 +3124,43 @@ export function CardGrid() {
     }
     const title = (input.text || "").trim();
     if (!title) return null;
+    const folderPatch = folderRef ? { folder: `[[${folderRef}]]` } : {};
+    // A bare URL becomes a link note: the body carries the URL so the card
+    // renders it (YouTube → inline player), and the chat/masonry show a
+    // thumbnail. The title stays human + round-trippable.
+    if (/^https?:\/\/\S+$/i.test(title)) {
+      const url = title;
+      const yt = youtubeId(url);
+      let noteTitle: string;
+      let body: string;
+      if (yt) {
+        // Resolve the real video title via oEmbed (falls back to the id when
+        // offline). The video id is encoded in the FILENAME as a `[yt-ID]`
+        // suffix — the single source of truth — so the chat/masonry preview
+        // (thumbnail + link) is derived from the name, never a lazy body or
+        // any frontmatter.
+        let vt = `YouTube ${yt}`;
+        try {
+          const r = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(url)}&format=json`);
+          if (r.ok) { const j = await r.json(); if (j && typeof j.title === "string" && j.title.trim()) vt = j.title.trim(); }
+        } catch { /* offline — keep fallback */ }
+        const safeVt = vt.replace(/\s*\[yt-[\w-]+\]\s*$/i, "").trim() || `YouTube ${yt}`;
+        noteTitle = `${safeVt} [yt-${yt}]`;
+        body = `# ${safeVt}\n\n![](${url})\n`;
+      } else {
+        let host = "Link";
+        try { host = new URL(url).hostname.replace(/^www\./, ""); } catch { /* keep */ }
+        noteTitle = host;
+        body = `# ${host}\n\n[${url}](${url})\n`;
+      }
+      return (await createNoteRef.current?.({
+        date, startTime: time, seconds, allDay: false, title: noteTitle, ...folderPatch,
+      }, { open: input.open, body })) ?? null;
+    }
     // Point-in-time event with seconds — no endTime (no range in the filename).
     return (await createNoteRef.current?.({
       date, startTime: time, seconds,
-      allDay: false, title,
-      ...(folderRef ? { folder: `[[${folderRef}]]` } : {}),
+      allDay: false, title, ...folderPatch,
     }, { open: input.open })) ?? null;
   }, [reloadNotes]);
 
@@ -4934,7 +4971,7 @@ export function CardGrid() {
     setTitlePrompt({ patch });
   }, []);
 
-  const createNote = useCallback(async (patch: Frontmatter, opts?: { open?: boolean }): Promise<string | null> => {
+  const createNote = useCallback(async (patch: Frontmatter, opts?: { open?: boolean; body?: string }): Promise<string | null> => {
     // Every create — dock + button, Cmd+N, calendar drag/click — makes
     // a real .md file. The file is the durable source of truth; with
     // todo.txt mode on, the mirror sync reflects it into todo.txt as a
@@ -4990,7 +5027,7 @@ export function CardGrid() {
     const title = typeof patch.title === "string" ? patch.title.trim() : "";
     // Seed the body with an H1 when a title was supplied (calendar create
     // popups send one). Empty title = blank body, as before.
-    const seedBody = title ? `# ${title}\n` : "";
+    const seedBody = opts?.body !== undefined ? opts.body : (title ? `# ${title}\n` : "");
     const titleForName = title || "Untitled";
     // An event's schedule lives in its FILE NAME now. If this create carries a date,
     // encode date/time in the name and STRIP those fields from the written frontmatter
@@ -7068,12 +7105,28 @@ export function CardGrid() {
             }
             return d;
           };
+          const stripYt = (t: string) => t.replace(/\s*\[yt-[\w-]+\]\s*$/i, "").trim();
           const msgTitle = (n: LoadedNote): string => {
             const raw = n.filename.replace(/\.chat\.md$/i, "").replace(/\.[a-z0-9]+$/i, "");
             const base = stripSortPrefix(raw);
             const p = parseEventFilename(base);
-            if (p && p.title && p.title.trim()) return p.title.trim();
-            return noteTitle(n.frontmatter, n.body, base);
+            if (p && p.title && p.title.trim()) return stripYt(p.title.trim());
+            return stripYt(noteTitle(n.frontmatter, n.body, base));
+          };
+          // A dedicated link note: body is exactly one embed / markdown-link /
+          // bare URL (what the URL quick-capture writes). Returns the URL +
+          // a thumbnail (YouTube) so the chat/masonry preview it.
+          // A YouTube scrap is identified ENTIRELY by its filename: a trailing
+          // `[yt-<id>]` token. No body read, no frontmatter — derive the id,
+          // the watch URL, and the thumbnail straight from the name.
+          const ytIdFromName = (n: LoadedNote): string | null => {
+            const stem = n.filename.replace(/\.md$/i, "");
+            return stem.match(/\[yt-([\w-]{6,})\]\s*$/i)?.[1] ?? null;
+          };
+          const linkOf = (n: LoadedNote): { url: string; thumb: string } | null => {
+            const id = ytIdFromName(n);
+            if (!id) return null;
+            return { url: `https://youtu.be/${id}`, thumb: `https://img.youtube.com/vi/${id}/hqdefault.jpg` };
           };
           const msgKind = (n: LoadedNote): Message["kind"] =>
             isMainDoc(n) ? "cover"
@@ -7081,6 +7134,7 @@ export function CardGrid() {
             : /\.chat\.md$/i.test(n.filename) ? "chat"
             : isImagePath(n.filename) ? "image"
             : (/\.html?$/i.test(n.filename) && !/\.sheet\.html$/i.test(n.filename)) ? "html"
+            : linkOf(n) ? "link"
             : "note";
 
           // Area/category per folder (for the folder filter) + the distinct lists.
@@ -7130,13 +7184,14 @@ export function CardGrid() {
           const threadColor = threadFolder ? folderColor(threadFolder) : undefined;
           const messages: Message[] = threadNotes.map((n) => {
             const kind = msgKind(n);
+            const link = kind === "link" ? linkOf(n) : null;
             return {
               id: n.id,
               path: n.path,
               title: msgTitle(n),
               time: fmtTime(sortKeyOf(n)),
               kind,
-              thumbUrl: kind === "image" ? assetUrl(toVaultRel(n.path)) : undefined,
+              thumbUrl: kind === "image" ? assetUrl(toVaultRel(n.path)) : (link?.thumb ?? undefined),
               color: threadColor ?? folderColor(threadFolder ?? ""),
             };
           });
@@ -7175,7 +7230,8 @@ export function CardGrid() {
                   .map((n) => { const fr = effectiveFolder(n); return fr ? toCalNote(n, folderColor(fr)) : null; })
                   .filter((n): n is NoteMeta => n !== null);
           const msgCalFcView = messagesCalView === "day" ? "timeGridDay"
-            : messagesCalView === "month" ? "dayGridMonth" : "timeGridWeek";
+            : messagesCalView === "month" ? "dayGridMonth"
+            : messagesCalView === "year" ? "multiMonthYear" : "timeGridWeek";
           const calendarNode = messagesCalendar ? (
             <CalendarView
               key={"msgcal-" + (threadFolder ?? "all") + "-" + messagesCalView}
@@ -7187,7 +7243,7 @@ export function CardGrid() {
               onRenameEvent={renameEventTitle}
               onCreate={promptCreate}
               currentView={messagesCalView}
-              selectableViews={["day", "week", "month"]}
+              selectableViews={["day", "week", "month", "year"]}
               onSelectView={(v) => setMessagesCalView(v)}
               fill
             />
@@ -7255,12 +7311,34 @@ export function CardGrid() {
               wide={wideScreen}
               onOpenFolder={(ref) => { setMessagesFolder(ref); setMessagesDetailPath(null); setMessagesCalendar(false); setMessagesMasonry(false); markFolderRecent(ref); }}
               onBack={() => { setMessagesFolder(null); setMessagesDetailPath(null); setMessagesCalendar(false); setMessagesMasonry(false); }}
-              onOpenNote={(path) => { setMessagesCalendar(false); setMessagesMasonry(false); setMessagesDetailPath(path); }}
+              onOpenNote={(path) => {
+                // Tapping an image jumps straight to the zoomable image viewer,
+                // loaded with ALL the thread's images so you can swipe between
+                // them. Everything else opens in the full-screen note detail.
+                if (isImagePath(path)) {
+                  const imgPaths = messages.filter((m) => m.kind === "image").map((m) => m.path);
+                  const urls = imgPaths.map((p) => assetUrl(toVaultRel(p)));
+                  const start = Math.max(0, imgPaths.indexOf(path));
+                  setViewGallery({ urls: urls.length ? urls : [assetUrl(toVaultRel(path))], index: urls.length ? start : 0 });
+                  return;
+                }
+                setMessagesCalendar(false); setMessagesMasonry(false); setMessagesDetailPath(path);
+                // Chats + HTML cards read best in their native full-screen
+                // layout (chat composer pinned, HTML iframe filling) — ask the
+                // card (mounting in the detail pane) to expand itself.
+                if (/\.chat\.md$/i.test(path) || (/\.html?$/i.test(path) && !/\.sheet\.html$/i.test(path))) {
+                  requestFullscreenPersistent(path);
+                }
+              }}
               onCloseDetail={() => setMessagesDetailPath(null)}
               onCompose={(text, folder) => { void quickCapture({ text, open: false, folder: folder ?? messagesFolder ?? undefined }); }}
               onComposeFile={(file, folder) => { void quickCapture({ imageFile: file, open: false, folder: folder ?? messagesFolder ?? undefined }); }}
               onComposeChat={(text, folder) => { void composeChat(folder, text); }}
               onRenameMessage={(path, title) => { void renameNoteTitle(path, title); }}
+              onDeleteMessage={(path) => { void (async () => {
+                try { await vaultFs.remove(toVaultRel(path)); setMessagesDetailPath((p) => (p === path ? null : p)); await reloadNotes(); }
+                catch (e) { console.error("delete message failed", e); }
+              })(); }}
               onToggleCalendar={() => setMessagesCalendar((v) => { const nv = !v; if (nv) { setMessagesMasonry(false); setMessagesDetailPath(null); } return nv; })}
               onToggleMasonry={() => setMessagesMasonry((v) => { const nv = !v; if (nv) { setMessagesCalendar(false); setMessagesDetailPath(null); } return nv; })}
               onExpandMasonry={() => setMessagesMasonryExpand((n) => n + 1)}
@@ -7679,12 +7757,15 @@ export function CardGrid() {
         />
       )}
 
-      {viewImageUrl && (
+      {viewGallery && (
         <ImageInspector
-          imageUrl={viewImageUrl}
+          imageUrl={viewGallery.urls[viewGallery.index]}
+          images={viewGallery.urls}
+          index={viewGallery.index}
+          onIndex={(i) => setViewGallery((g) => (g ? { ...g, index: i } : g))}
           readOnly
           onCaptionChange={() => {}}
-          onClose={() => setViewImageUrl(null)}
+          onClose={() => setViewGallery(null)}
         />
       )}
       {settingsOpen && (

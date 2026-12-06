@@ -4,6 +4,29 @@ import UIKit
 import UniformTypeIdentifiers
 import MobileCoreServices
 import WebKit
+import ObjectiveC
+
+// Hide the iOS keyboard's input-accessory bar (the ^/⌄/Done strip above the
+// keys) across the whole app, so the on-screen keyboard is compact. Done by
+// overriding `inputAccessoryView` on the private WKContentView class to return
+// nil. Runs once; guards keep it safe if the class can't be resolved.
+private var _orderAccessoryHidden = false
+func orderHideWebInputAccessory() {
+  guard !_orderAccessoryHidden else { return }
+  guard let cls = NSClassFromString("WKContentView") else { return }
+  let sel = NSSelectorFromString("inputAccessoryView")
+  typealias Getter = @convention(block) (AnyObject) -> UIView?
+  let block: Getter = { _ in nil }
+  let imp = imp_implementationWithBlock(block as Any)
+  // Add an override on WKContentView specifically; if it already defines one,
+  // replace just that class's implementation (never the inherited UIView one).
+  if !class_addMethod(cls, sel, imp, "@@:") {
+    if let m = class_getInstanceMethod(cls, sel) {
+      method_setImplementation(m, imp)
+    }
+  }
+  _orderAccessoryHidden = true
+}
 
 // Args for openUrl — must be a top-level Decodable so the Tauri
 // iOS plugin runtime's parseArgs can resolve it. Nested-in-method
@@ -29,6 +52,11 @@ class VaultPlugin: Plugin, UIDocumentPickerDelegate, UIDocumentInteractionContro
   // delegate callbacks live through the preview's full lifecycle.
   var docInteraction: UIDocumentInteractionController?
   var previewHost: UIViewController?
+
+  // Tauri calls this once the webview is ready — compact the keyboard here.
+  public override func load(webview: WKWebView) {
+    orderHideWebInputAccessory()
+  }
 
   // MARK: UIDocumentInteractionControllerDelegate
   public func documentInteractionControllerViewControllerForPreview(

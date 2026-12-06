@@ -66,11 +66,10 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   --selection-bg: var(--coral);
   --selection-fg: var(--bg);
 
-  /* Iowan Old Style as the reading face keeps the icon's quiet
-     formality (the Original mock pairs the rotated logo with serif
-     body copy). Inter for chrome stays clean and modern. */
-  --serif: "Iowan Old Style", "Palatino", "Charter", Georgia, serif;
+  /* Sans throughout — `--serif` is aliased to the sans stack so every
+     `var(--serif)` reading/heading surface renders in Inter, not a serif. */
   --sans:  "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --serif: var(--sans);
   --mono:  "JetBrains Mono", "SF Mono", Menlo, monospace;
 
   /* Snappy fast-out curve used for every transition + animation in
@@ -1543,6 +1542,11 @@ input, textarea, select { outline: none; box-shadow: none; }
 /* ---------- Milkdown surface inside each card ---------- */
 .milkdown-host {
   width: 100%;
+  /* Crepe's frame theme sets --crepe-font-title to Noto Serif (and the default
+     to Noto Sans). Override BOTH to our sans stack so the whole editor —
+     headings included — is sans. */
+  --crepe-font-title: var(--sans);
+  --crepe-font-default: var(--sans);
 }
 .milkdown-host .milkdown {
   background: transparent;
@@ -6114,6 +6118,47 @@ body.is-tile-dragging * {
   cursor: pointer;
 }
 .img-inspector-close:hover { background: var(--coral, #ff7f50); }
+
+/* Viewer mode (chat/preview gallery): full-screen, no chrome, touch gestures,
+   safe-area-aware close so the notch / Dynamic Island never hides it. */
+.img-inspector-backdrop.is-viewer { padding: 0; background: rgba(8,8,10,0.94); }
+.img-inspector-frame.is-viewer { width: 100vw; height: 100dvh; max-width: none; border: none; border-radius: 0; background: transparent; box-shadow: none; }
+.img-inspector-frame.is-viewer .img-inspector-close {
+  top: calc(12px + env(safe-area-inset-top));
+  right: calc(12px + env(safe-area-inset-right));
+  width: 40px; height: 40px; z-index: 6;
+  background: rgba(0,0,0,0.55);
+}
+.img-inspector-frame.is-viewer .img-inspector-stage { overflow: hidden; background: transparent; }
+/* The viewer's img transform is driven imperatively (JS sets transition:none
+   during a gesture, and a short ease for discrete zooms). Swiping to another
+   image plays a slide-in cue from the direction of travel. */
+.img-inspector-img.slide-next { animation: img-slide-next 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+.img-inspector-img.slide-prev { animation: img-slide-prev 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes img-slide-next { from { opacity: 0.2; transform: translateX(60px); } to { opacity: 1; transform: none; } }
+@keyframes img-slide-prev { from { opacity: 0.2; transform: translateX(-60px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .img-inspector-img.slide-next, .img-inspector-img.slide-prev { animation: none; } }
+.img-inspector-frame.is-viewer .img-inspector-controls {
+  position: absolute; left: 0; right: 0; bottom: 0; justify-content: center;
+  border-top: none; background: linear-gradient(to top, rgba(0,0,0,0.5), transparent);
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+}
+.img-inspector-frame.is-viewer .img-inspector-zoom { color: #fff; }
+.img-inspector-frame.is-viewer .img-inspector-zoom button { border-color: rgba(255,255,255,0.4); color: #fff; }
+.img-inspector-count {
+  position: absolute; top: calc(14px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  z-index: 6; color: #fff; font-size: calc(13px * var(--text-scale, 1)); font-variant-numeric: tabular-nums;
+  background: rgba(0,0,0,0.5); padding: 4px 12px; border-radius: 999px;
+}
+.img-inspector-arrow {
+  position: absolute; top: 50%; transform: translateY(-50%); z-index: 5;
+  width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center;
+  border: none; border-radius: 50%; background: rgba(0,0,0,0.45); color: #fff; cursor: pointer;
+}
+.img-inspector-arrow:disabled { opacity: 0; pointer-events: none; }
+.img-inspector-prev { left: calc(10px + env(safe-area-inset-left)); }
+.img-inspector-next { right: calc(10px + env(safe-area-inset-right)); }
+@media (hover: none) { .img-inspector-arrow { display: none; } }
 .img-inspector-stage {
   flex: 1;
   display: flex;
@@ -8506,6 +8551,11 @@ body.is-tile-dragging * {
 .theme-swatch-america { --sw-bg: #ffffff; --sw-ac: #b22234; }
 .theme-swatch-christmas { --sw-bg: #0b5c2e; --sw-ac: #c81d25; }
 .theme-swatch-lcars { --sw-bg: #000000; --sw-ac: #ff9966; }
+/* Zoom control in the Appearance tab. */
+.settings-zoom { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 2px; }
+.settings-zoom-range { flex: 1 1 140px; min-width: 120px; accent-color: var(--royal); }
+.settings-zoom-step { min-width: 34px; padding: 4px 10px; font-size: 16px; line-height: 1; }
+.settings-zoom-pct { min-width: 48px; font-variant-numeric: tabular-nums; color: var(--ink-soft); font-size: calc(13px * var(--text-scale, 1)); }
 
 /* Jump-to-latest button (shown when scrolled up). */
 .order-chat-jump { position: absolute; right: 12px; bottom: 96px; z-index: 7; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--card-border); background: var(--bg-elev); color: var(--ink); display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 3px 12px rgba(0,0,0,0.14); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
@@ -8524,7 +8574,9 @@ body.is-tile-dragging * {
 .order-card.is-chat.is-fullscreen {
   overflow: hidden;
   display: flex; flex-direction: column;
-  padding: calc(env(safe-area-inset-top) + 40px) clamp(16px, 5vw, 60px) calc(env(safe-area-inset-bottom) + 76px);
+  /* The dock is hidden by default, so don't reserve its clearance under the
+     composer — a small, even bottom gap instead of a big dead band. */
+  padding: calc(env(safe-area-inset-top) + 40px) clamp(16px, 5vw, 60px) calc(env(safe-area-inset-bottom) + 18px);
 }
 .order-card.is-chat.is-fullscreen > .order-card-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 /* Collapsed in the pile: a compact preview, not a full-height panel. The
@@ -8848,6 +8900,12 @@ body.settings-open { overflow: hidden; }
 .msg-col-detail.is-fullscreen .messages-detail-body .milkdown-host .ProseMirror {
   font-size: calc(17px * var(--text-scale, 1)); line-height: 1.75;
 }
+/* A .chat.md opened from the message view fills the full-screen detail so the
+   agent chat (ChatSurface) reads as a proper full-screen chat: the input sits
+   at the bottom and the transcript scrolls internally. */
+.msg-col-detail.is-fullscreen .messages-detail-body:has(> .order-card.is-chat) { display: flex; flex-direction: column; overflow: hidden; }
+.msg-col-detail.is-fullscreen .messages-detail-body > .order-card.is-chat { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.msg-col-detail.is-fullscreen .messages-detail-body > .order-card.is-chat > .order-card-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 /* Phone: a single column fills. PIN the view to the visual viewport (fixed +
    top/height from visualViewport) so the keyboard can't scroll-shift it and
    the bottom composer stays locked to the keyboard top. */
@@ -8862,15 +8920,16 @@ body.settings-open { overflow: hidden; }
     z-index: 5;
   }
 }
-/* Slick, subtle movement: overlays slide + fade in, columns and detail content
-   ease in. Kept short and gentle; disabled under reduced-motion. */
-.msg-col-detail.is-fullscreen, .msg-col-takeover.is-fullscreen { animation: msg-overlay-in 230ms var(--ease-out); }
-@keyframes msg-overlay-in { from { opacity: 0; transform: translateX(18px); } to { opacity: 1; transform: none; } }
-.msg-col-thread { animation: msg-col-in 200ms var(--ease-out); }
-@keyframes msg-col-in { from { opacity: 0; transform: translateX(10px); } to { opacity: 1; transform: none; } }
-.messages-detail-body { animation: msg-fade-in 190ms var(--ease-out); }
-@keyframes msg-fade-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-.msg-conv-row { transition: background-color 0.13s var(--ease-out); }
+/* Slick movement: overlays slide + fade in, columns and detail content ease in.
+   Deliberately unhurried so the motion reads; disabled under reduced-motion. */
+.msg-col-detail.is-fullscreen, .msg-col-takeover.is-fullscreen { animation: msg-overlay-in 420ms cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes msg-overlay-in { from { opacity: 0; transform: translateX(44px); } to { opacity: 1; transform: none; } }
+.msg-col-thread { animation: msg-col-in 380ms cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes msg-col-in { from { opacity: 0; transform: translateX(28px); } to { opacity: 1; transform: none; } }
+.messages-detail-body { animation: msg-fade-in 360ms cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes msg-fade-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+.msg-conv-row { transition: background-color 0.16s var(--ease-out), transform 0.12s var(--ease-out); }
+.msg-conv-row:active { transform: scale(0.99); }
 @media (prefers-reduced-motion: reduce) {
   .msg-row, .messages-detail-body, .msg-col-thread,
   .msg-col-detail.is-fullscreen, .msg-col-takeover.is-fullscreen { animation: none !important; }
@@ -8936,7 +8995,13 @@ body.settings-open { overflow: hidden; }
    a distinct, contrasting hue from the royal/navy chrome but still muted and
    easy on the eye. The folder's own color stays the accent dot in the header. */
 .messages-view { --msg-bubble: color-mix(in srgb, var(--teal, #2bb6a0) 20%, var(--card-bg, var(--bg-elev))); --msg-bubble-hi: color-mix(in srgb, var(--teal, #2bb6a0) 32%, var(--card-bg, var(--bg-elev))); }
-.msg-row { display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 82%; text-align: left; padding: 9px 13px; border-radius: 18px 18px 5px 18px; border: none; background: var(--msg-bubble); color: var(--ink); cursor: pointer; transition: background-color 0.14s var(--ease-out), transform 0.1s var(--ease-out); animation: msg-bubble-in 180ms var(--ease-out); }
+.msg-row { display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 82%; text-align: left; padding: 9px 13px; border-radius: 18px 18px 5px 18px; border: none; background: var(--msg-bubble); color: var(--ink); cursor: pointer; transition: background-color 0.14s var(--ease-out), transform 0.1s var(--ease-out); animation: msg-bubble-in 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  /* A long-press opens the actions menu — don't let iOS select the title text
+     or pop its own callout underneath. */
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.msg-row * { -webkit-user-select: none; user-select: none; }
+/* But the inline rename field must stay editable/selectable. */
+.msg-row-edit { -webkit-user-select: text; user-select: text; }
 .msg-row:hover { background: var(--msg-bubble-hi); }
 .msg-row:active { transform: scale(0.99); }
 .msg-row.is-selected { outline: 2px solid var(--royal); outline-offset: 1px; }
@@ -8944,7 +9009,7 @@ body.settings-open { overflow: hidden; }
 .msg-row.kind-cover { font-weight: 600; }
 .msg-row.is-editing { background: var(--msg-bubble-hi); cursor: text; }
 .msg-row-edit { flex: 1 1 auto; min-width: 0; border: none; background: transparent; color: var(--ink); font: inherit; font-size: calc(14.5px * var(--text-scale, 1)); outline: none; padding: 0; }
-@keyframes msg-bubble-in { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes msg-bubble-in { from { opacity: 0; transform: translateY(16px) scale(0.96); } to { opacity: 1; transform: none; } }
 .msg-thumb { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 8px; object-fit: cover; }
 /* An image scrap shows the picture large, like a real chat image bubble: the
    bubble becomes mostly the image with a small caption (filename + time) below. */
@@ -8954,6 +9019,17 @@ body.settings-open { overflow: hidden; }
 /* Image bubbles in the sticky pinned header stay compact (they're pins). */
 .msg-pinned .msg-row.kind-image { flex-direction: row; align-items: center; max-width: none; padding: 9px 13px; }
 .msg-pinned .msg-row.kind-image .msg-thumb { width: 40px; height: 40px; max-height: none; border-radius: 8px; }
+/* Link bubble with a thumbnail (YouTube): large preview + play badge, caption
+   below — like a shared video in a chat. */
+.msg-row.kind-link { flex-direction: column; align-items: stretch; gap: 6px; padding: 5px; max-width: min(76%, 300px); }
+.msg-link-media { position: relative; display: block; }
+.msg-row.kind-link .msg-thumb { width: 100%; height: auto; max-height: 220px; aspect-ratio: 16 / 9; border-radius: 14px; object-fit: cover; }
+.msg-play { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; }
+.msg-play > * { background: rgba(0,0,0,0.55); border-radius: 50%; padding: 12px; }
+.msg-row.kind-link .msg-row-body { padding: 0 7px 3px; }
+.msg-pinned .msg-row.kind-link { flex-direction: row; align-items: center; max-width: none; padding: 9px 13px; }
+.msg-pinned .msg-row.kind-link .msg-thumb { width: 40px; height: 40px; max-height: none; aspect-ratio: auto; border-radius: 8px; }
+.msg-pinned .msg-row.kind-link .msg-play > * { padding: 4px; }
 .msg-ficon { flex: 0 0 auto; display: inline-flex; width: 40px; height: 40px; align-items: center; justify-content: center; border-radius: 8px; background: var(--bg-elev); color: var(--ink-faint); }
 .msg-row-body { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .msg-row-title { overflow-wrap: anywhere; font-size: calc(14.5px * var(--text-scale, 1)); line-height: 1.3; }
@@ -9010,6 +9086,13 @@ body.settings-open { overflow: hidden; }
 .msg-dest-backdrop { position: fixed; inset: 0; z-index: 500; background: rgba(0,0,0,0.35); display: flex; align-items: flex-end; justify-content: center; }
 .msg-dest-sheet { width: 100%; max-width: 460px; max-height: 72vh; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--rule); border-bottom: none; border-radius: 16px 16px 0 0; box-shadow: 0 -10px 40px rgba(0,0,0,0.3); padding-bottom: env(safe-area-inset-bottom, 0px); overflow: hidden; }
 .msg-dest-sheet-head { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 8px; font-weight: 600; font-size: calc(14px * var(--text-scale, 1)); color: var(--ink); }
+/* Long-press actions sheet (Open / Rename / Delete). */
+.msg-action-sheet { padding: 8px; gap: 2px; }
+.msg-action-title { padding: 8px 12px 10px; font-size: calc(13px * var(--text-scale, 1)); color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-bottom: 1px solid var(--rule); margin-bottom: 6px; }
+.msg-action { width: 100%; min-height: 48px; padding: 12px 14px; border: none; background: transparent; color: var(--ink); cursor: pointer; text-align: left; font-size: calc(15.5px * var(--text-scale, 1)); border-radius: 10px; }
+.msg-action:active, .msg-action:hover { background: var(--bg-elev); }
+.msg-action-danger { color: var(--coral); font-weight: 600; }
+.msg-action-cancel { color: var(--ink-faint); margin-top: 2px; }
 .msg-dest-sheet-close { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; border: none; background: transparent; color: var(--ink-faint); cursor: pointer; }
 .msg-dest-sheet-close:hover { background: var(--bg-elev); color: var(--ink); }
 .msg-dest-search { flex: 0 0 auto; margin: 0 12px 8px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--rule); background: var(--bg-elev); color: var(--ink); font-size: calc(15px * var(--text-scale, 1)); }

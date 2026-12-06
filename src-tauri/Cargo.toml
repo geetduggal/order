@@ -59,3 +59,11 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [dev-dependencies]
 tempfile = "3"
+
+# Vendored tao 0.35.3 with a one-line iOS fix: the stock
+# configuration_for_connecting_scene_session returns a pointer to a
+# UISceneConfiguration it then releases, causing a use-after-free crash at
+# launch on iOS 26+/27 during scene connection. See vendor/tao for the patch.
+# wry 0.55.1 pins tao to ^0.35, so a straight version bump can't carry the fix.
+[patch.crates-io]
+tao = { path = "vendor/tao" }

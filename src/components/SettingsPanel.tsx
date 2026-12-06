@@ -25,6 +25,7 @@ import { toggleIncludedCalendar as toggleAppleCalendar } from "../lib/apple-cal"
 import { getRemindersDefault, setRemindersDefault } from "../lib/apple-reminder";
 import * as finance from "../lib/finance";
 import { useTheme, applyTheme, THEME_CYCLE, themeLabel, type Theme } from "../lib/theme";
+import { useTextScale, applyTextScale } from "../lib/text-scale";
 
 export function SettingsPanel({
   onChangeVault, onClose,
@@ -82,6 +83,7 @@ export function SettingsPanel({
   }, []);
   const [tab, setTab] = useState<SettingsTab>("appearance");
   const theme = useTheme();
+  const textScale = useTextScale();
   const TABS: { key: SettingsTab; label: string }[] = [
     { key: "appearance", label: "Appearance" },
     { key: "vault", label: "Vault" },
@@ -289,6 +291,30 @@ export function SettingsPanel({
           <span className="settings-hint">
             Pick the look of the app. “Auto” follows your system’s light or dark
             setting; the rest are fixed themes.
+          </span>
+        </div>
+
+        <div className="settings-row" data-group="appearance">
+          <span className="settings-label">Zoom</span>
+          <div className="settings-zoom">
+            <button type="button" className="settings-btn settings-zoom-step" onClick={() => applyTextScale(textScale - Math.max(0.1, textScale * 0.1))} aria-label="Zoom out">−</button>
+            <input
+              type="range"
+              className="settings-zoom-range"
+              min={0.6} max={2.5} step={0.05}
+              value={Math.min(2.5, textScale)}
+              onChange={(e) => applyTextScale(parseFloat(e.target.value))}
+              aria-label="Zoom level"
+            />
+            <button type="button" className="settings-btn settings-zoom-step" onClick={() => applyTextScale(textScale + Math.max(0.1, textScale * 0.1))} aria-label="Zoom in">+</button>
+            <span className="settings-zoom-pct">{Math.round(textScale * 100)}%</span>
+            {Math.round(textScale * 100) !== 100 && (
+              <button type="button" className="settings-btn settings-btn-quiet" onClick={() => applyTextScale(1)}>Reset</button>
+            )}
+          </div>
+          <span className="settings-hint">
+            Scales all text in the app. The slider covers the common range;
+            ⌘+ / ⌘- (or the toolbar) reach larger sizes.
           </span>
         </div>
 

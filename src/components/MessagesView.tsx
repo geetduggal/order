@@ -14,6 +14,7 @@ import {
   ChevronLeft, ChevronRight, ChevronDown, ImagePlus, ArrowUp, MessageSquare, Image as ImageIcon,
   FileText, Filter as FilterIcon, X as XIcon, Settings as SettingsIcon,
   CalendarDays, Sparkles, Search as SearchIcon, LayoutGrid, ArrowDownToLine, ArrowUpToLine,
+  Link2, Play,
 } from "lucide-react";
 
 export interface Conversation {
@@ -31,7 +32,7 @@ export interface Message {
   path: string;
   title: string;
   time: string;
-  kind: "cover" | "pinned" | "chat" | "image" | "html" | "note";
+  kind: "cover" | "pinned" | "chat" | "image" | "html" | "note" | "link";
   thumbUrl?: string;
   color: string;
 }
@@ -61,6 +62,7 @@ interface Props {
   onComposeFile: (file: File, folder?: string) => void;
   onComposeChat: (text: string, folder: string) => void;
   onRenameMessage: (path: string, title: string) => void;
+  onDeleteMessage: (path: string) => void;
   onToggleCalendar: () => void;
   onToggleMasonry: () => void;
   onExpandMasonry: () => void;
@@ -70,7 +72,7 @@ interface Props {
 }
 
 const KIND_BUCKET: Record<Message["kind"], "note" | "chat" | "html" | "image"> = {
-  cover: "note", pinned: "note", note: "note", chat: "chat", html: "html", image: "image",
+  cover: "note", pinned: "note", note: "note", chat: "chat", html: "html", image: "image", link: "note",
 };
 
 function KindIcon({ kind }: { kind: Conversation["previewKind"] }) {
@@ -163,21 +165,18 @@ function Composer({ folder, availableFolders, recentFolders, placeholder, onText
   );
 }
 
-function MessageRow({ m, selected, editing, onOpen, onStartEdit, onCommitEdit, onCancelEdit }: {
+function MessageRow({ m, selected, editing, onOpen, onMenu, onCommitEdit, onCancelEdit }: {
   m: Message; selected: boolean; editing: boolean; onOpen: () => void;
-  onStartEdit: () => void; onCommitEdit: (title: string) => void; onCancelEdit: () => void;
+  onMenu: () => void; onCommitEdit: (title: string) => void; onCancelEdit: () => void;
 }) {
   const [draft, setDraft] = useState(m.title);
   useEffect(() => { if (editing) setDraft(m.title); }, [editing, m.title]);
-  // Long-press (phone) → edit; double-click (desktop) → edit. Covers aren't
-  // editable here (renaming a cover renames the folder).
-  const canEdit = m.kind !== "cover";
+  // Long-press (phone) / double-click / right-click (desktop) → actions menu.
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressed = useRef(false);
   const startPress = () => {
-    if (!canEdit) return;
     longPressed.current = false;
-    pressTimer.current = setTimeout(() => { longPressed.current = true; onStartEdit(); }, 500);
+    pressTimer.current = setTimeout(() => { longPressed.current = true; onMenu(); }, 500);
   };
   const clearPress = () => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; } };
 
@@ -204,9 +203,13 @@ function MessageRow({ m, selected, editing, onOpen, onStartEdit, onCommitEdit, o
   return (
     <button type="button" className={"msg-row kind-" + m.kind + (selected ? " is-selected" : "")} style={{ "--msg-accent": m.color } as CSSProperties}
       onClick={() => { if (longPressed.current) { longPressed.current = false; return; } onOpen(); }}
-      onDoubleClick={canEdit ? (e) => { e.preventDefault(); onStartEdit(); } : undefined}
-      onTouchStart={startPress} onTouchEnd={clearPress} onTouchMove={clearPress} onContextMenu={(e) => { if (canEdit) e.preventDefault(); }}>
-      {m.thumbUrl && <img className="msg-thumb" src={m.thumbUrl} alt="" loading="lazy" />}
+      onDoubleClick={(e) => { e.preventDefault(); onMenu(); }}
+      onTouchStart={startPress} onTouchEnd={clearPress} onTouchMove={clearPress} onContextMenu={(e) => { e.preventDefault(); onMenu(); }}>
+      {m.kind === "link" && m.thumbUrl && (
+        <span className="msg-link-media"><img className="msg-thumb" src={m.thumbUrl} alt="" loading="lazy" /><span className="msg-play" aria-hidden><Play size={20} strokeWidth={2.4} fill="currentColor" /></span></span>
+      )}
+      {m.kind !== "link" && m.thumbUrl && <img className="msg-thumb" src={m.thumbUrl} alt="" loading="lazy" />}
+      {!m.thumbUrl && m.kind === "link" && <span className="msg-ficon"><Link2 size={16} strokeWidth={2} /></span>}
       {!m.thumbUrl && m.kind === "html" && <span className="msg-ficon"><FileText size={16} strokeWidth={2} /></span>}
       <span className="msg-row-body">
         <span className="msg-row-title">{m.title || "Untitled"}</span>
@@ -225,13 +228,14 @@ export function MessagesView({
   availableFolders, recentFolders, detailPath, detailNode, calendarOn, calendarNode,
   masonryOn, masonryNode, wide,
   onOpenFolder, onBack, onOpenNote, onCloseDetail, onCompose, onComposeFile, onComposeChat,
-  onRenameMessage, onToggleCalendar, onToggleMasonry, onExpandMasonry, onOpenSettings, onQuickSwitch, onSelectView,
+  onRenameMessage, onDeleteMessage, onToggleCalendar, onToggleMasonry, onExpandMasonry, onOpenSettings, onQuickSwitch, onSelectView,
 }: Props) {
   const threadRef = useRef<HTMLDivElement>(null);
   const [editingPath, setEditingPath] = useState<string | null>(null);
+  const [menuMsg, setMenuMsg] = useState<Message | null>(null);
   const rowEditProps = (m: Message) => ({
     editing: editingPath === m.path,
-    onStartEdit: () => setEditingPath(m.path),
+    onMenu: () => setMenuMsg(m),
     onCommitEdit: (title: string) => { setEditingPath(null); const t = title.trim(); if (t && t !== m.title) onRenameMessage(m.path, t); },
     onCancelEdit: () => setEditingPath(null),
   });
@@ -444,6 +448,22 @@ export function MessagesView({
       {threadCol}
       {takeoverCol}
       {noteCol}
+      {menuMsg && createPortal(
+        <div className="msg-dest-backdrop" onClick={() => setMenuMsg(null)}>
+          <div className="msg-dest-sheet msg-action-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="msg-action-title">{menuMsg.title || "Untitled"}</div>
+            <button type="button" className="msg-action" onClick={() => { const m = menuMsg; setMenuMsg(null); onOpenNote(m.path); }}>Open</button>
+            {menuMsg.kind !== "cover" && (
+              <button type="button" className="msg-action" onClick={() => { const m = menuMsg; setMenuMsg(null); setEditingPath(m.path); }}>Rename</button>
+            )}
+            {menuMsg.kind !== "cover" && (
+              <button type="button" className="msg-action msg-action-danger" onClick={() => { const m = menuMsg; setMenuMsg(null); onDeleteMessage(m.path); }}>Delete</button>
+            )}
+            <button type="button" className="msg-action msg-action-cancel" onClick={() => setMenuMsg(null)}>Cancel</button>
+          </div>
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

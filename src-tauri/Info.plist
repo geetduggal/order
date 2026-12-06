@@ -27,6 +27,18 @@
 	<array>
 		<string>audio</string>
 	</array>
+	<!-- iOS 26+ SDKs enforce the UIScene life cycle: an app that doesn't adopt
+	     it is terminated at launch (that's why the app quit instantly on iOS 27).
+	     Tauri's windowing layer (tao) wires up its own scene delegate
+	     (TaoSceneDelegate) ONLY when UIApplicationSupportsMultipleScenes is true,
+	     so this manifest must set it true. tao supplies the scene configuration
+	     programmatically via application:configurationForConnectingSceneSession:,
+	     so no UISceneConfigurations entry is needed here. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+	</dict>
 	<!-- Accept images shared into Order (share sheet → "Copy to Order" / Open
 	     in). iOS copies the picked image into the app's Inbox and launches
 	     Order with a file:// URL; the deep-link handler reads it and the UI
@@ -43,6 +55,37 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.image</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+				<string>public.html</string>
+				<string>net.daringfireball.markdown</string>
+				<string>public.plain-text</string>
+				<string>public.text</string>
+				<string>public.movie</string>
+				<string>public.audio</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>File</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.data</string>
+				<string>public.content</string>
 			</array>
 		</dict>
 	</array>

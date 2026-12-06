@@ -361,22 +361,20 @@ pub fn run() {
                             continue;
                         }
                         // A file handed to Order via the iOS share sheet /
-                        // "Copy to Order". iOS copies it into our Inbox and
-                        // opens the app with a file:// URL. Read image bytes,
-                        // base64 them, buffer in SharedInbox, and notify the UI
-                        // (which shows a folder picker and imports).
+                        // "Copy to Order" (image, PDF, HTML, markdown, text, …).
+                        // iOS copies it into our Inbox and opens the app with a
+                        // file:// URL. Read the bytes, base64 them, buffer in
+                        // SharedInbox, and notify the UI (folder picker + import).
                         if url.scheme() == "file" {
                             if let Ok(path) = url.to_file_path() {
-                                let is_img = path.extension().and_then(|e| e.to_str()).map(|e| {
-                                    matches!(e.to_ascii_lowercase().as_str(),
-                                        "png"|"jpg"|"jpeg"|"gif"|"heic"|"heif"|"webp"|"bmp"|"tiff"|"tif")
-                                }).unwrap_or(false);
-                                if is_img {
+                                // Skip directories; accept any regular file type.
+                                let is_file = path.is_file();
+                                if is_file {
                                     if let Ok(bytes) = std::fs::read(&path) {
                                         use base64::Engine;
                                         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
                                         let name = path.file_name().and_then(|s| s.to_str())
-                                            .unwrap_or("Image").to_string();
+                                            .unwrap_or("Shared").to_string();
                                         let item = serde_json::json!({ "name": name, "data": data });
                                         if let Some(inbox) = handle.try_state::<SharedInbox>() {
                                             inbox.0.lock().unwrap().push(item.clone());
