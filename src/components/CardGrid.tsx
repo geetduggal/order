@@ -605,20 +605,31 @@ export function CardGrid() {
         : ext === "webp" ? "image/webp" : (ext === "heic" || ext === "heif") ? "image/heic" : "image/jpeg";
       return new File([bytes], name, { type });
     };
-    const receive = (name: string, b64: string) => {
-      try { const file = toFile(name, b64); setPendingShares((prev) => [...prev, { name, file }]); setPaletteOpen(true); }
+    let unlistenUrl: UnlistenFn | undefined;
+    const receiveFile = (name: string, b64: string) => {
+      try { const file = toFile(name, b64); setPendingShares((prev) => [...prev, { kind: "file", name, file }]); setPaletteOpen(true); }
       catch { /* malformed payload */ }
+    };
+    const receiveUrl = (text: string) => {
+      const t = (text || "").trim();
+      if (!t) return;
+      setPendingShares((prev) => [...prev, { kind: "url", url: t }]); setPaletteOpen(true);
     };
     (async () => {
       try {
-        const buffered = await invoke<{ name: string; data: string }[]>("drain_shared_images");
-        for (const it of buffered ?? []) receive(it.name, it.data);
+        // SharedInbox buffers both images ({name,data}) and URLs ({text}).
+        const buffered = await invoke<Array<{ name?: string; data?: string; text?: string }>>("drain_shared_images");
+        for (const it of buffered ?? []) {
+          if (it.data && it.name) receiveFile(it.name, it.data);
+          else if (it.text) receiveUrl(it.text);
+        }
       } catch { /* desktop or none */ }
       try {
-        unlisten = await listen<{ name: string; data: string }>("shared-image", (e) => receive(e.payload.name, e.payload.data));
+        unlisten = await listen<{ name: string; data: string }>("shared-image", (e) => receiveFile(e.payload.name, e.payload.data));
+        unlistenUrl = await listen<{ text: string }>("shared-url", (e) => receiveUrl(e.payload.text));
       } catch { /* ignore */ }
     })();
-    return () => { unlisten?.(); };
+    return () => { unlisten?.(); unlistenUrl?.(); };
   }, []);
   // Wipe any persisted view from earlier builds — Order now always opens
   // on the viewport-default (Week on desktop, Day on phones).
@@ -2222,10 +2233,11 @@ export function CardGrid() {
   const [creatorOpen, setCreatorOpen] = useState(false);
   // Cmd+K opens the centered command palette (open a folder by name).
   const [paletteOpen, setPaletteOpen] = useState(false);
-  // Images shared into Order (iOS share sheet) waiting for a destination
-  // folder — a QUEUE so selecting several images files them all into one pick.
-  // While non-empty, the command palette doubles as the folder picker.
-  const [pendingShares, setPendingShares] = useState<{ name: string; file: File }[]>([]);
+  // Items shared into Order (iOS share sheet) waiting for a destination folder
+  // — a QUEUE (images AND URLs) so several share into one pick. While non-empty,
+  // the command palette doubles as the folder picker.
+  type PendingShare = { kind: "file"; name: string; file: File } | { kind: "url"; url: string };
+  const [pendingShares, setPendingShares] = useState<PendingShare[]>([]);
   const [ftsOpen, setFtsOpen] = useState(false);
   // Cmd+Shift+A quick-add: a hovering box that captures a dated note or image
   // straight into the Frontier folder (also the dock's + button).
@@ -6862,7 +6874,7 @@ export function CardGrid() {
    *  predictable destination. */
   return (
     <div
-      className={"shell" + (sidebarOpen ? " sidebar-open" : " sidebar-closed")}
+      className={"shell" + (sidebarOpen && view !== "messages" ? " sidebar-open" : " sidebar-closed")}
       style={{ "--sidebar-w": `${sidebarWidth}px` } as CSSProperties}
     >
       {/* Bottom hovering dock — the five most-used controls grouped as
@@ -7323,12 +7335,9 @@ export function CardGrid() {
                   return;
                 }
                 setMessagesCalendar(false); setMessagesMasonry(false); setMessagesDetailPath(path);
-                // Chats + HTML cards read best in their native full-screen
-                // layout (chat composer pinned, HTML iframe filling) — ask the
-                // card (mounting in the detail pane) to expand itself.
-                if (/\.chat\.md$/i.test(path) || (/\.html?$/i.test(path) && !/\.sheet\.html$/i.test(path))) {
-                  requestFullscreenPersistent(path);
-                }
+                // Chats + HTML fill the full-screen detail via CSS (see
+                // .msg-col-detail.is-fullscreen rules) — the transcript/iframe
+                // use the whole screen and the composer pins to the bottom.
               }}
               onCloseDetail={() => setMessagesDetailPath(null)}
               onCompose={(text, folder) => { void quickCapture({ text, open: false, folder: folder ?? messagesFolder ?? undefined }); }}
@@ -7344,6 +7353,7 @@ export function CardGrid() {
               onExpandMasonry={() => setMessagesMasonryExpand((n) => n + 1)}
               onOpenSettings={() => setSettingsOpen(true)}
               onQuickSwitch={() => setPaletteOpen(true)}
+              onOpenClassic={() => { setSidebarOpen(true); setView("pile"); }}
               onSelectView={(v) => setView(v)}
             />
           );
@@ -7623,7 +7633,7 @@ export function CardGrid() {
           title="Drag to resize · double-click to reset"
         />
       )}
-      {sidebarOpen && (
+      {sidebarOpen && view !== "messages" && (
         <Sidebar
           view={view}
           onSelectView={setView}
@@ -7696,15 +7706,22 @@ export function CardGrid() {
           folders={mwFolders}
           selected={includeSet}
           notice={pendingShares.length
-            ? (pendingShares.length === 1 ? `Filing “${pendingShares[0].name}” — pick a folder` : `Filing ${pendingShares.length} images — pick a folder`)
+            ? (pendingShares.length === 1
+                ? `Filing “${pendingShares[0].kind === "file" ? pendingShares[0].name : pendingShares[0].url}” — pick a folder`
+                : `Filing ${pendingShares.length} items — pick a folder`)
             : undefined}
           onToggle={(ref) => {
-            // When shared images are pending, the palette is the destination
-            // picker: file EVERY queued image into the chosen folder, then open it.
+            // When shared items are pending, the palette is the destination
+            // picker: file EVERY queued image/URL into the chosen folder.
             if (pendingShares.length) {
               const queued = pendingShares;
               setPendingShares([]);
-              void (async () => { for (const s of queued) await quickCapture({ imageFile: s.file, open: false, folder: ref }); })();
+              void (async () => {
+                for (const s of queued) {
+                  if (s.kind === "file") await quickCapture({ imageFile: s.file, open: false, folder: ref });
+                  else await quickCapture({ text: s.url, open: false, folder: ref });
+                }
+              })();
             }
             // Quick-switch lands you in the folder's message thread (the
             // primary surface) rather than the pile. Cmd+K / the search icon

@@ -70,6 +70,10 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
      `var(--serif)` reading/heading surface renders in Inter, not a serif. */
   --sans:  "Inter", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
   --serif: var(--sans);
+  /* The note-EDITOR font follows the Appearance toggle (the rest of the app
+     stays sans). Default sans; serif option restores a reading serif. */
+  --editor-font: var(--sans);
+  --editor-serif: "Iowan Old Style", "Palatino", "Charter", Georgia, serif;
   --mono:  "JetBrains Mono", "SF Mono", Menlo, monospace;
 
   /* Snappy fast-out curve used for every transition + animation in
@@ -1540,13 +1544,15 @@ input, textarea, select { outline: none; box-shadow: none; }
 }
 
 /* ---------- Milkdown surface inside each card ---------- */
+/* Appearance → Editor font: serif option restores a reading serif for prose. */
+:root[data-editor-font="serif"] { --editor-font: var(--editor-serif); }
 .milkdown-host {
   width: 100%;
-  /* Crepe's frame theme sets --crepe-font-title to Noto Serif (and the default
-     to Noto Sans). Override BOTH to our sans stack so the whole editor —
-     headings included — is sans. */
-  --crepe-font-title: var(--sans);
-  --crepe-font-default: var(--sans);
+  /* The editor font follows the Appearance setting (--editor-font: sans by
+     default, serif when chosen) — overriding Crepe's own Noto Serif/Sans so the
+     whole editor (headings included) uses the chosen family. */
+  --crepe-font-title: var(--editor-font, var(--sans));
+  --crepe-font-default: var(--editor-font, var(--sans));
 }
 .milkdown-host .milkdown {
   background: transparent;
@@ -1557,7 +1563,7 @@ input, textarea, select { outline: none; box-shadow: none; }
 .milkdown-host .ProseMirror {
   outline: none;
   padding: 0;
-  font-family: var(--serif);
+  font-family: var(--editor-font, var(--sans));
   /* Explicit caret color: currentColor can resolve to something invisible in
      a few themes (Crepe only sets caret-color on code/image blocks). Pin it to
      the theme's ink so the text cursor is always visible. */
@@ -4101,6 +4107,9 @@ body.is-tile-dragging * {
 /* The sidebar grows to fill its column; mt:auto on the footer
    pushes the tools to the bottom edge. */
 .pane-right { display: flex; flex-direction: column; }
+/* Return-to-chat toggle at the top of the classic (sidebar) view. */
+.sb-to-chat { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; margin: 8px 10px 2px; padding: 7px 11px; border: 1px solid var(--rule); border-radius: 999px; background: var(--bg-elev); color: var(--ink-soft); cursor: pointer; font-size: calc(13px * var(--text-scale, 1)); align-self: flex-start; }
+.sb-to-chat:hover { border-color: var(--royal); color: var(--ink); }
 
 /* ---- Edit spacetime.md from the sidebar ---- */
 .sb-spacetime-toolbar { margin-bottom: 12px; display: flex; justify-content: flex-end; }
@@ -8556,6 +8565,11 @@ body.is-tile-dragging * {
 .settings-zoom-range { flex: 1 1 140px; min-width: 120px; accent-color: var(--royal); }
 .settings-zoom-step { min-width: 34px; padding: 4px 10px; font-size: 16px; line-height: 1; }
 .settings-zoom-pct { min-width: 48px; font-variant-numeric: tabular-nums; color: var(--ink-soft); font-size: calc(13px * var(--text-scale, 1)); }
+/* Sans/Serif editor-font toggle. */
+.settings-segmented { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 999px; background: var(--bg-elev); margin-top: 2px; }
+.settings-seg { padding: 6px 16px; border: none; background: transparent; color: var(--ink-soft); cursor: pointer; border-radius: 999px; font-size: calc(13px * var(--text-scale, 1)); }
+.settings-seg.is-on { background: var(--royal); color: #fff; }
+.settings-seg-serif { font-family: var(--editor-serif); }
 
 /* Jump-to-latest button (shown when scrolled up). */
 .order-chat-jump { position: absolute; right: 12px; bottom: 96px; z-index: 7; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--card-border); background: var(--bg-elev); color: var(--ink); display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 3px 12px rgba(0,0,0,0.14); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
@@ -8903,9 +8917,15 @@ body.settings-open { overflow: hidden; }
 /* A .chat.md opened from the message view fills the full-screen detail so the
    agent chat (ChatSurface) reads as a proper full-screen chat: the input sits
    at the bottom and the transcript scrolls internally. */
-.msg-col-detail.is-fullscreen .messages-detail-body:has(> .order-card.is-chat) { display: flex; flex-direction: column; overflow: hidden; }
-.msg-col-detail.is-fullscreen .messages-detail-body > .order-card.is-chat { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.msg-col-detail.is-fullscreen .messages-detail-body > .order-card.is-chat > .order-card-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.msg-col-detail.is-fullscreen .messages-detail-body:has(> .order-card.is-chat),
+.msg-col-detail.is-fullscreen .messages-detail-body:has(> .order-card.is-html) { display: flex; flex-direction: column; overflow: hidden; }
+/* A chat/HTML card opened from the message view fills the full-screen detail.
+   Override the pile's 260px chat cap and the html height so the transcript /
+   iframe use the whole screen and the composer sits at the bottom. */
+.msg-col-detail.is-fullscreen .messages-detail-body > .order-card.is-chat,
+.msg-col-detail.is-fullscreen .messages-detail-body > .order-card.is-html { flex: 1 1 auto; min-height: 0; max-height: none; display: flex; flex-direction: column; }
+.msg-col-detail.is-fullscreen .messages-detail-body > .order-card.is-chat > .order-card-content,
+.msg-col-detail.is-fullscreen .messages-detail-body > .order-card.is-html > .order-card-content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 /* Phone: a single column fills. PIN the view to the visual viewport (fixed +
    top/height from visualViewport) so the keyboard can't scroll-shift it and
    the bottom composer stays locked to the keyboard top. */

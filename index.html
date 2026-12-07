@@ -19,6 +19,9 @@
           ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
           : pref;
         document.documentElement.dataset.theme = resolved;
+        // Milkdown editor font preference (sans | serif), applied before paint.
+        document.documentElement.dataset.editorFont =
+          localStorage.getItem("order.editorFont") === "serif" ? "serif" : "sans";
       } catch (e) {}
     </script>
   </head>

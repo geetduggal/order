@@ -31,11 +31,18 @@
             "com.googleusercontent.apps.357878094743-2kvcaj8il0reh86lclsqndv7jkg4ulm2"
           ],
           "appLink": false
+        },
+        {
+          "scheme": [
+            "order"
+          ],
+          "appLink": false
         }
       ],
       "desktop": {
         "schemes": [
-          "com.googleusercontent.apps.357878094743-2kvcaj8il0reh86lclsqndv7jkg4ulm2"
+          "com.googleusercontent.apps.357878094743-2kvcaj8il0reh86lclsqndv7jkg4ulm2",
+          "order"
         ]
       }
     }

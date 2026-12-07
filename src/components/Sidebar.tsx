@@ -15,7 +15,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useTextScale } from "../lib/text-scale";
 import type { LucideIcon } from "lucide-react";
-import { Check, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Trash2, X, FilterX } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, ChevronUp, ChevronDown, Trash2, X, FilterX, MessagesSquare } from "lucide-react";
 import { folderColor, folderIcon } from "../lib/folders";
 import { stripJdPrefix } from "../lib/johnny-decimal";
 import { useTileDrag } from "../lib/use-tile-drag";
@@ -257,6 +257,10 @@ export function Sidebar({
 
   return (
     <aside className="pane-right" style={scaleStyle}>
+      <button type="button" className="sb-to-chat" onClick={() => onSelectView("messages" as View)} title="Back to chat view">
+        <MessagesSquare size={15} strokeWidth={2} />
+        <span>Chat</span>
+      </button>
       {header && <section className="sb-section sb-header-slot">{header}</section>}
       {/* View picker is in the calendar surface itself now; Sidebar
           stays focused on the taxonomy + filter pile. The view prop

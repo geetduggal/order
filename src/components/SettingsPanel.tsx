@@ -26,6 +26,7 @@ import { getRemindersDefault, setRemindersDefault } from "../lib/apple-reminder"
 import * as finance from "../lib/finance";
 import { useTheme, applyTheme, THEME_CYCLE, themeLabel, type Theme } from "../lib/theme";
 import { useTextScale, applyTextScale } from "../lib/text-scale";
+import { useEditorFont, applyEditorFont } from "../lib/editor-font";
 
 export function SettingsPanel({
   onChangeVault, onClose,
@@ -84,6 +85,7 @@ export function SettingsPanel({
   const [tab, setTab] = useState<SettingsTab>("appearance");
   const theme = useTheme();
   const textScale = useTextScale();
+  const editorFont = useEditorFont();
   const TABS: { key: SettingsTab; label: string }[] = [
     { key: "appearance", label: "Appearance" },
     { key: "vault", label: "Vault" },
@@ -315,6 +317,18 @@ export function SettingsPanel({
           <span className="settings-hint">
             Scales all text in the app. The slider covers the common range;
             ⌘+ / ⌘- (or the toolbar) reach larger sizes.
+          </span>
+        </div>
+
+        <div className="settings-row" data-group="appearance">
+          <span className="settings-label">Editor font</span>
+          <div className="settings-segmented" role="group" aria-label="Editor font">
+            <button type="button" className={"settings-seg" + (editorFont === "sans" ? " is-on" : "")} onClick={() => applyEditorFont("sans")}>Sans</button>
+            <button type="button" className={"settings-seg settings-seg-serif" + (editorFont === "serif" ? " is-on" : "")} onClick={() => applyEditorFont("serif")}>Serif</button>
+          </div>
+          <span className="settings-hint">
+            The font used while writing notes (the editor prose). The rest of the
+            app stays sans.
           </span>
         </div>
 

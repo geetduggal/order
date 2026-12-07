@@ -350,6 +350,24 @@ pub fn run() {
                 app.deep_link().on_open_url(move |event| {
                     for url in event.urls() {
                         let u = url.to_string();
+                        // Shared-in URL from the share extension:
+                        // order://capture?url=<encoded>. Buffer (for a cold
+                        // launch) and notify the UI, which files it into a folder
+                        // via the same capture as a pasted URL.
+                        if url.scheme() == "order" {
+                            let shared = url.query_pairs()
+                                .find(|(k, _)| k == "url" || k == "text")
+                                .map(|(_, v)| v.into_owned());
+                            if let Some(text) = shared {
+                                let item = serde_json::json!({ "text": text });
+                                if let Some(inbox) = handle.try_state::<SharedInbox>() {
+                                    inbox.0.lock().unwrap().push(item.clone());
+                                }
+                                use tauri::Emitter;
+                                let _ = handle.emit("shared-url", item);
+                            }
+                            continue;
+                        }
                         // OAuth redirect (Google) — hand to the pending-auth slot.
                         if u.contains("code=") || u.contains("state=") {
                             let pending = handle.state::<gcal::PendingAuth>();

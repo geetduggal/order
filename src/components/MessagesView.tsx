@@ -8,13 +8,13 @@
 //      folder in a thread). Side-by-side on desktop; one column + back on phone.
 // Purely presentational: the parent derives all data + the detail/calendar nodes.
 
-import { useEffect, useRef, useState, type ReactNode, type CSSProperties, type TouchEvent as RTouchEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type CSSProperties, type TouchEvent as RTouchEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronLeft, ChevronRight, ChevronDown, ImagePlus, ArrowUp, MessageSquare, Image as ImageIcon,
   FileText, Filter as FilterIcon, X as XIcon, Settings as SettingsIcon,
   CalendarDays, Sparkles, Search as SearchIcon, LayoutGrid, ArrowDownToLine, ArrowUpToLine,
-  Link2, Play,
+  Link2, Play, PanelRight,
 } from "lucide-react";
 
 export interface Conversation {
@@ -68,6 +68,7 @@ interface Props {
   onExpandMasonry: () => void;
   onOpenSettings: () => void;
   onQuickSwitch: () => void;
+  onOpenClassic: () => void;
   onSelectView: (v: "messages" | "pile" | "week") => void;
 }
 
@@ -228,7 +229,7 @@ export function MessagesView({
   availableFolders, recentFolders, detailPath, detailNode, calendarOn, calendarNode,
   masonryOn, masonryNode, wide,
   onOpenFolder, onBack, onOpenNote, onCloseDetail, onCompose, onComposeFile, onComposeChat,
-  onRenameMessage, onDeleteMessage, onToggleCalendar, onToggleMasonry, onExpandMasonry, onOpenSettings, onQuickSwitch, onSelectView,
+  onRenameMessage, onDeleteMessage, onToggleCalendar, onToggleMasonry, onExpandMasonry, onOpenSettings, onQuickSwitch, onOpenClassic, onSelectView,
 }: Props) {
   const threadRef = useRef<HTMLDivElement>(null);
   const [editingPath, setEditingPath] = useState<string | null>(null);
@@ -276,27 +277,43 @@ export function MessagesView({
   const stream = messages.filter((m) => m.kind !== "cover" && m.kind !== "pinned")
     .filter((m) => (!sQuery.trim() || m.title.toLowerCase().includes(sQuery.trim().toLowerCase())) && (sKinds.size === 0 || sKinds.has(KIND_BUCKET[m.kind])));
 
-  // Always land at the bottom (newest) when a folder opens or its content
-  // changes. A single assignment races image/layout settling, so pin across a
-  // couple of frames AND keep pinned while the content box grows (thumbnails,
-  // async body) via a ResizeObserver — until the user scrolls up themselves.
+  // Always land at the bottom (newest) EVERY time the thread appears — a fresh
+  // open, a folder switch, OR a remount (e.g. returning from a full-screen note
+  // on a phone, where deps don't change). Driven off the element's mount (ref
+  // callback) + folder change, and pinned repeatedly across async image/layout
+  // settling via rAF, timers, a ResizeObserver, and image-load — until the user
+  // scrolls up themselves.
   const stickBottomRef = useRef(true);
-  useEffect(() => {
+  const threadCleanup = useRef<(() => void) | null>(null);
+  const pinThread = useCallback(() => {
     const el = threadRef.current;
+    if (el && stickBottomRef.current) el.scrollTop = el.scrollHeight;
+  }, []);
+  const pinToBottom = useCallback(() => {
+    stickBottomRef.current = true; // a (re)appearance ALWAYS forces the bottom
+    pinThread();
+    requestAnimationFrame(() => { pinThread(); requestAnimationFrame(pinThread); });
+    for (const t of [50, 150, 300, 600, 1000]) setTimeout(pinThread, t);
+  }, [pinThread]);
+  const setThreadEl = useCallback((el: HTMLDivElement | null) => {
+    threadCleanup.current?.(); threadCleanup.current = null;
+    threadRef.current = el;
     if (!el) return;
-    stickBottomRef.current = true;
-    const pin = () => { if (stickBottomRef.current) el.scrollTop = el.scrollHeight; };
-    pin();
-    const r1 = requestAnimationFrame(() => { pin(); requestAnimationFrame(pin); });
-    const onScroll = () => {
-      // Within ~24px of the bottom counts as "stuck"; scrolling up releases it.
-      stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-    };
+    pinToBottom();
+    const onScroll = () => { stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; };
     el.addEventListener("scroll", onScroll, { passive: true });
-    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(pin) : null;
-    if (ro) { ro.observe(el); for (const c of Array.from(el.children)) ro.observe(c); }
-    return () => { cancelAnimationFrame(r1); el.removeEventListener("scroll", onScroll); ro?.disconnect(); };
-  }, [openFolder, stream.length]);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(pinThread) : null;
+    if (ro) { ro.observe(el); el.querySelectorAll("*").forEach((n) => ro.observe(n)); }
+    const imgs = Array.from(el.querySelectorAll("img"));
+    const onImg = () => pinThread();
+    imgs.forEach((img) => { if (!img.complete) img.addEventListener("load", onImg); });
+    threadCleanup.current = () => { el.removeEventListener("scroll", onScroll); ro?.disconnect(); imgs.forEach((img) => img.removeEventListener("load", onImg)); };
+  }, [pinToBottom, pinThread]);
+  // Folder switch reuses the same element (no remount) → force bottom here too.
+  useEffect(() => { pinToBottom(); }, [openFolder, pinToBottom]);
+  // A new message while already at the bottom keeps you pinned (doesn't yank
+  // you down if you've scrolled up to read).
+  useEffect(() => { pinThread(); }, [stream.length, pinThread]);
 
   // Ordered note paths for swipe navigation in the full-screen detail (pinned
   // header first, then the chronological stream — the visible order).
@@ -321,6 +338,7 @@ export function MessagesView({
         <button type="button" className="msg-filter-btn" onClick={onQuickSwitch} aria-label="Quick switch folder"><SearchIcon size={16} strokeWidth={2} /></button>
         <button type="button" className={"msg-filter-btn" + (fArea || fCategory || fQuery ? " is-on" : "")} onClick={() => setFOpen((v) => !v)} aria-label="Filter folders"><FilterIcon size={16} strokeWidth={2} /></button>
         <button type="button" className={"msg-filter-btn" + (calendarOn && !openFolder ? " is-on" : "")} onClick={onToggleCalendar} aria-label="Calendar"><CalendarDays size={16} strokeWidth={2} /></button>
+        <button type="button" className="msg-filter-btn" onClick={onOpenClassic} aria-label="Classic notable-folder view"><PanelRight size={16} strokeWidth={2} /></button>
         <button type="button" className="msg-filter-btn" onClick={onOpenSettings} aria-label="Settings"><SettingsIcon size={16} strokeWidth={2} /></button>
       </div>
       {fOpen && (
@@ -378,7 +396,7 @@ export function MessagesView({
           {pinned.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} onOpen={() => onOpenNote(m.path)} {...rowEditProps(m)} />)}
         </div>
       )}
-      <div className="msg-thread" ref={threadRef}>
+      <div className="msg-thread" ref={setThreadEl}>
         {stream.length === 0 && <div className="msg-empty">No scraps yet. Say something below.</div>}
         {stream.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} onOpen={() => onOpenNote(m.path)} {...rowEditProps(m)} />)}
       </div>
