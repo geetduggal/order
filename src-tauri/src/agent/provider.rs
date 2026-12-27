@@ -24,10 +24,32 @@ pub const DEFAULT_MODEL: &str = "claude-sonnet-5";
 pub const MAX_TOKENS: u32 = 16384;
 
 /// A content block, shared across provider + loop + transcript.
+/// An image's bytes for the model. Serializes to Anthropic's exact shape:
+/// `{ "type": "base64", "media_type": "image/jpeg", "data": "<b64>" }`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageSource {
+    #[serde(rename = "type")]
+    pub kind: String, // always "base64"
+    pub media_type: String,
+    pub data: String, // base64, no `data:` prefix
+}
+
+impl ImageSource {
+    pub fn base64(media_type: impl Into<String>, data: impl Into<String>) -> Self {
+        ImageSource { kind: "base64".into(), media_type: media_type.into(), data: data.into() }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Block {
     Text { text: String },
+    // Vision input. With the enum's `type` tag this serializes to Anthropic's
+    // `{ "type": "image", "source": { "type": "base64", "media_type": …, "data": … } }`.
+    Image { source: ImageSource },
+    // PDF input (Anthropic document block). Same source shape; media_type is
+    // `application/pdf`. OpenAI-compat providers can't take this and skip it.
+    Document { source: ImageSource },
     ToolUse { id: String, name: String, input: serde_json::Value },
     ToolResult {
         tool_use_id: String,
@@ -314,7 +336,7 @@ fn to_openai_messages(system: &str, msgs: &[Msg]) -> Vec<serde_json::Value> {
                             "function": { "name": name, "arguments": input.to_string() }
                         }));
                     }
-                    Block::ToolResult { .. } => {}
+                    Block::ToolResult { .. } | Block::Image { .. } | Block::Document { .. } => {}
                 }
             }
             let mut msg = serde_json::json!({ "role": "assistant" });
@@ -326,8 +348,10 @@ fn to_openai_messages(system: &str, msgs: &[Msg]) -> Vec<serde_json::Value> {
             out.push(msg);
         } else {
             // user (or system-ish) — Text becomes a user message; ToolResult
-            // blocks become `tool` messages (they follow the assistant call).
+            // blocks become `tool` messages (they follow the assistant call);
+            // Image blocks become `image_url` parts (data URLs) alongside the text.
             let mut text = String::new();
+            let mut images: Vec<serde_json::Value> = Vec::new();
             for b in &m.content {
                 match b {
                     Block::ToolResult { tool_use_id, content, .. } => {
@@ -341,10 +365,25 @@ fn to_openai_messages(system: &str, msgs: &[Msg]) -> Vec<serde_json::Value> {
                         if !text.is_empty() { text.push('\n'); }
                         text.push_str(t);
                     }
+                    Block::Image { source } => {
+                        images.push(serde_json::json!({
+                            "type": "image_url",
+                            "image_url": { "url": format!("data:{};base64,{}", source.media_type, source.data) },
+                        }));
+                    }
+                    // PDFs aren't representable in the OpenAI Chat Completions
+                    // message schema — silently skipped for non-Anthropic providers.
+                    Block::Document { .. } => {}
                     Block::ToolUse { .. } => {}
                 }
             }
-            if !text.is_empty() {
+            if !images.is_empty() {
+                // OpenAI vision requires the array content form.
+                let mut parts: Vec<serde_json::Value> = Vec::new();
+                if !text.is_empty() { parts.push(serde_json::json!({ "type": "text", "text": text })); }
+                parts.extend(images);
+                out.push(serde_json::json!({ "role": "user", "content": parts }));
+            } else if !text.is_empty() {
                 out.push(serde_json::json!({ "role": "user", "content": text }));
             }
         }

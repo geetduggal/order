@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { dirname, join } from "@tauri-apps/api/path";
 import { invoke } from "@tauri-apps/api/core";
 import { vaultRoot, toVaultRel } from "../lib/vault";
-import { vaultFs, markKnownBody } from "../lib/vault-fs";
+import { vaultFs, markKnownBody, moveNoteSidecars } from "../lib/vault-fs";
 import { MilkdownSurface, type MilkdownHandle } from "./MilkdownSurface";
 import { RawTextSurface } from "./RawTextSurface";
 import { CodeMirrorSurface } from "./CodeMirrorSurface";
@@ -89,6 +89,7 @@ async function uniqueRename(dir: string, oldPath: string, basename: string): Pro
     if (newPath === oldPath) return oldPath;
     try {
       await vaultFs.rename(toVaultRel(oldPath), toVaultRel(newPath));
+      await moveNoteSidecars(toVaultRel(oldPath), toVaultRel(newPath));
       return newPath;
     } catch {
       candidate = `${stem} ${n}${ext}`;
@@ -1318,6 +1319,9 @@ export function Card(props: Props) {
   // A `.csv` file (e.g. a Finance report snapshot) — rendered as a table. #4 of
   // the OSuite Finance MVP: view raw CSVs the way `.sheet.html` sheets render.
   const isCsvNote = /\.csv$/i.test(filename);
+  // A `.pdf` file — rendered inline in a frame (like dated HTML), served from
+  // disk via the vaultasset:// scheme so the browser's native PDF viewer shows it.
+  const isPdfNote = /\.pdf$/i.test(filename);
 
   /** Write (or clear) the `folded: true` flag straight into this note's
    *  YAML. Editor-only — the read-only viewer reveals via the spine but
@@ -1393,6 +1397,7 @@ export function Card(props: Props) {
     (view === "sheet" ? " is-sheet" : "") +
     (view === "drawing" ? " is-drawing" : "") +
     (isHtmlNote ? " is-html" : "") +
+    (isPdfNote ? " is-html is-pdf" : "") +
     (isChatNote ? " is-chat" : "") +
     (capActive && overflowing ? " is-capped" : "");
 
@@ -1842,6 +1847,15 @@ export function Card(props: Props) {
         ) : isCsvNote ? (
           // Raw CSV rendered as a table (Finance report snapshots + any CSV).
           <CsvSurface path={pathRef.current} />
+        ) : isPdfNote ? (
+          // A PDF rendered inline via the browser's native viewer, filling the
+          // card (and the whole screen in fullscreen). Served from disk via the
+          // vaultasset:// scheme.
+          <iframe
+            className="order-html-frame order-pdf-frame"
+            src={`${assetUrl(toVaultRel(pathRef.current))}#view=FitH`}
+            title={filename.replace(/\.pdf$/i, "")}
+          />
         ) : isHtmlNote ? (
           // Dated HTML note: render the page itself in a sandboxed frame, filling
           // the card (and the whole screen in fullscreen) so you see at a glance

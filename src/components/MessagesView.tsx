@@ -8,13 +8,13 @@
 //      folder in a thread). Side-by-side on desktop; one column + back on phone.
 // Purely presentational: the parent derives all data + the detail/calendar nodes.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode, type CSSProperties, type TouchEvent as RTouchEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type CSSProperties, type TouchEvent as RTouchEvent } from "react";
 import { createPortal } from "react-dom";
 import {
-  ChevronLeft, ChevronRight, ChevronDown, ImagePlus, ArrowUp, MessageSquare, Image as ImageIcon,
+  ChevronLeft, ChevronDown, ImagePlus, ArrowUp, MessageSquare, Image as ImageIcon,
   FileText, Filter as FilterIcon, X as XIcon, Settings as SettingsIcon,
   CalendarDays, Sparkles, Search as SearchIcon, LayoutGrid, ArrowDownToLine, ArrowUpToLine,
-  Link2, Play, PanelRight,
+  Link2, Play, PanelRight, Maximize2, Minimize2, CheckSquare, Trash2, Combine, Check, MoreHorizontal, FolderTree, FolderOpen,
 } from "lucide-react";
 
 export interface Conversation {
@@ -33,8 +33,12 @@ export interface Message {
   title: string;
   time: string;
   kind: "cover" | "pinned" | "chat" | "image" | "html" | "note" | "link";
+  future?: boolean;
   thumbUrl?: string;
   color: string;
+  /** Images filed in the same second as this message (shared timestamp) —
+   *  shown as thumbnails under the bubble instead of as their own rows. */
+  attachments?: { path: string; thumbUrl: string; name: string }[];
 }
 
 interface Props {
@@ -51,19 +55,33 @@ interface Props {
   detailNode: ReactNode;
   calendarOn: boolean;
   calendarNode: ReactNode;
+  calAll: boolean;
   masonryOn: boolean;
   masonryNode: ReactNode;
+  contentsOn: boolean;
+  contentsNode: ReactNode;
+  contentsAvailable: boolean;
+  onToggleContents: () => void;
+  filesOn: boolean;
+  filesNode: ReactNode;
+  filesAvailable: boolean;
+  onToggleFiles: () => void;
   wide: boolean;
   onOpenFolder: (ref: string) => void;
   onBack: () => void;
   onOpenNote: (path: string) => void;
+  onOpenImage: (path: string) => void;
   onCloseDetail: () => void;
-  onCompose: (text: string, folder?: string) => void;
-  onComposeFile: (file: File, folder?: string) => void;
+  onPresent: () => void;
+  onCompose: (text: string, folder?: string, files?: File[]) => void;
   onComposeChat: (text: string, folder: string) => void;
   onRenameMessage: (path: string, title: string) => void;
+  onMoveMessage: (path: string, folderRef: string) => void;
   onDeleteMessage: (path: string) => void;
+  onDeleteMessages: (paths: string[]) => void;
+  onMergeMessages: (paths: string[]) => void;
   onToggleCalendar: () => void;
+  onToggleCalScope: () => void;
   onToggleMasonry: () => void;
   onExpandMasonry: () => void;
   onOpenSettings: () => void;
@@ -85,13 +103,12 @@ function KindIcon({ kind }: { kind: Conversation["previewKind"] }) {
 // A self-contained composer. `folder` is the target; when `availableFolders` is
 // given it shows an inline destination picker. `onChat` (when present) enables a
 // subtle AI toggle that routes a send to starting an agent chat.
-function Composer({ folder, availableFolders, recentFolders, placeholder, onText, onFile, onChat }: {
+function Composer({ folder, availableFolders, recentFolders, placeholder, onText, onChat }: {
   folder: string;
   availableFolders?: { name: string; color: string }[];
   recentFolders?: string[];
   placeholder: string;
-  onText: (text: string, folder: string) => void;
-  onFile: (file: File, folder: string) => void;
+  onText: (text: string, folder: string, files?: File[]) => void;
   onChat?: (text: string, folder: string) => void;
 }) {
   const [draft, setDraft] = useState("");
@@ -99,15 +116,41 @@ function Composer({ folder, availableFolders, recentFolders, placeholder, onText
   const [pickOpen, setPickOpen] = useState(false);
   const [pickQuery, setPickQuery] = useState("");
   const [ai, setAi] = useState(false);
+  // Images/files staged for the NEXT send — they ride along with the message
+  // text so the resulting note embeds them (shared timestamp → grouped).
+  const [pending, setPending] = useState<File[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
   useEffect(() => { setDest(folder); }, [folder]);
+  const addFiles = (files: File[]) => { if (files.length) setPending((p) => [...p, ...files]); };
+  // Object URLs for image previews; revoked when the set changes / unmounts.
+  const previews = useMemo(
+    () => pending.map((f) => ({ file: f, isImage: f.type.startsWith("image/"), url: f.type.startsWith("image/") ? URL.createObjectURL(f) : "" })),
+    [pending],
+  );
+  useEffect(() => () => { previews.forEach((p) => { if (p.url) URL.revokeObjectURL(p.url); }); }, [previews]);
   const send = () => {
-    const t = draft.trim(); if (!t) return;
-    if (ai && onChat) onChat(t, dest); else onText(t, dest);
+    const t = draft.trim();
+    if (!t && pending.length === 0) return;
+    // AI chat is text-only; attachments always go through the note path.
+    if (ai && onChat && pending.length === 0) onChat(t, dest);
+    else onText(t, dest, pending.length ? pending : undefined);
     setDraft("");
+    setPending([]);
   };
   return (
     <div className="msg-composer-wrap">
+      {pending.length > 0 && (
+        <div className="msg-attach-strip">
+          {previews.map((p, i) => (
+            <div key={i} className={"msg-attach-chip" + (p.isImage ? " is-image" : "")}>
+              {p.isImage
+                ? <img src={p.url} alt={p.file.name} />
+                : <span className="msg-attach-file"><FileText size={14} strokeWidth={2} />{p.file.name}</span>}
+              <button type="button" className="msg-attach-x" onClick={() => setPending((prev) => prev.filter((_, j) => j !== i))} aria-label={`Remove ${p.file.name}`}><XIcon size={12} strokeWidth={2.6} /></button>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="msg-composer">
         {availableFolders && (
           <div className="msg-dest">
@@ -148,17 +191,37 @@ function Composer({ folder, availableFolders, recentFolders, placeholder, onText
         <button type="button" className="msg-attach" onClick={() => fileRef.current?.click()} aria-label="Attach media">
           <ImagePlus size={18} strokeWidth={2} />
         </button>
-        <input ref={fileRef} type="file" style={{ display: "none" }}
-          onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f, dest); e.currentTarget.value = ""; }} />
+        <input ref={fileRef} type="file" multiple style={{ display: "none" }}
+          onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.currentTarget.value = ""; }} />
         <input
           className="msg-input"
           value={draft}
-          placeholder={ai ? `Ask AI in ${dest}…` : placeholder}
+          placeholder={pending.length ? `Add a message (or send ${pending.length} file${pending.length > 1 ? "s" : ""})…` : (ai ? `Ask AI in ${dest}…` : placeholder)}
           onChange={(e) => setDraft(e.target.value)}
-          onPaste={(e) => { const it = Array.from(e.clipboardData.items).find((x) => x.kind === "file"); if (it) { const f = it.getAsFile(); if (f) { e.preventDefault(); onFile(f, dest); } } }}
+          onPaste={(e) => {
+            // Stage every pasted file (image or otherwise) to ride with the next
+            // send — they land as embeds in the message note, not separate rows.
+            const files = Array.from(e.clipboardData.items)
+              .filter((x) => x.kind === "file")
+              .map((x) => x.getAsFile())
+              .filter((f): f is File => !!f);
+            if (files.length) { e.preventDefault(); addFiles(files); return; }
+            // A big / multi-line paste can't survive the single-line input (it
+            // strips newlines). Capture it whole and send it as one message —
+            // the note keeps the full text in its body, filename truncated.
+            const text = e.clipboardData.getData("text");
+            if (text && (text.includes("\n") || text.length > 140)) {
+              e.preventDefault();
+              const base = draft.trim();
+              const full = base ? `${base}\n${text}` : text;
+              if (ai && onChat && pending.length === 0) onChat(full, dest);
+              else onText(full, dest, pending.length ? pending : undefined);
+              setDraft(""); setPending([]);
+            }
+          }}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
         />
-        <button type="button" className="msg-send" onClick={send} disabled={!draft.trim()} aria-label="Send">
+        <button type="button" className="msg-send" onClick={send} disabled={!draft.trim() && pending.length === 0} aria-label="Send">
           <ArrowUp size={18} strokeWidth={2.4} />
         </button>
       </div>
@@ -166,9 +229,10 @@ function Composer({ folder, availableFolders, recentFolders, placeholder, onText
   );
 }
 
-function MessageRow({ m, selected, editing, onOpen, onMenu, onCommitEdit, onCancelEdit }: {
-  m: Message; selected: boolean; editing: boolean; onOpen: () => void;
-  onMenu: () => void; onCommitEdit: (title: string) => void; onCancelEdit: () => void;
+function MessageRow({ m, selected, editing, selecting, checked, onOpen, onOpenImage, onMenu, onToggleSelect, onCommitEdit, onCancelEdit }: {
+  m: Message; selected: boolean; editing: boolean; selecting?: boolean; checked?: boolean; onOpen: () => void;
+  onOpenImage?: (path: string) => void;
+  onMenu: () => void; onToggleSelect?: () => void; onCommitEdit: (title: string) => void; onCancelEdit: () => void;
 }) {
   const [draft, setDraft] = useState(m.title);
   useEffect(() => { if (editing) setDraft(m.title); }, [editing, m.title]);
@@ -177,6 +241,7 @@ function MessageRow({ m, selected, editing, onOpen, onMenu, onCommitEdit, onCanc
   const longPressed = useRef(false);
   const startPress = () => {
     longPressed.current = false;
+    if (selecting) return;
     pressTimer.current = setTimeout(() => { longPressed.current = true; onMenu(); }, 500);
   };
   const clearPress = () => { if (pressTimer.current) { clearTimeout(pressTimer.current); pressTimer.current = null; } };
@@ -201,11 +266,13 @@ function MessageRow({ m, selected, editing, onOpen, onMenu, onCommitEdit, onCanc
       </div>
     );
   }
+  const selectable = selecting && m.kind !== "cover";
   return (
-    <button type="button" className={"msg-row kind-" + m.kind + (selected ? " is-selected" : "")} style={{ "--msg-accent": m.color } as CSSProperties}
-      onClick={() => { if (longPressed.current) { longPressed.current = false; return; } onOpen(); }}
-      onDoubleClick={(e) => { e.preventDefault(); onMenu(); }}
-      onTouchStart={startPress} onTouchEnd={clearPress} onTouchMove={clearPress} onContextMenu={(e) => { e.preventDefault(); onMenu(); }}>
+    <button type="button" className={"msg-row kind-" + m.kind + (selected ? " is-selected" : "") + (selectable ? " is-selecting" : "") + (checked ? " is-checked" : "") + (m.future ? " is-future" : "")} style={{ "--msg-accent": m.color } as CSSProperties}
+      onClick={() => { if (longPressed.current) { longPressed.current = false; return; } if (selectable) { onToggleSelect?.(); return; } if (selecting) return; onOpen(); }}
+      onDoubleClick={(e) => { e.preventDefault(); if (!selecting) onMenu(); }}
+      onTouchStart={startPress} onTouchEnd={clearPress} onTouchMove={clearPress} onContextMenu={(e) => { e.preventDefault(); if (!selecting) onMenu(); }}>
+      {selectable && <span className={"msg-check" + (checked ? " is-on" : "")} aria-hidden>{checked && <Check size={13} strokeWidth={3} />}</span>}
       {m.kind === "link" && m.thumbUrl && (
         <span className="msg-link-media"><img className="msg-thumb" src={m.thumbUrl} alt="" loading="lazy" /><span className="msg-play" aria-hidden><Play size={20} strokeWidth={2.4} fill="currentColor" /></span></span>
       )}
@@ -214,9 +281,18 @@ function MessageRow({ m, selected, editing, onOpen, onMenu, onCommitEdit, onCanc
       {!m.thumbUrl && m.kind === "html" && <span className="msg-ficon"><FileText size={16} strokeWidth={2} /></span>}
       <span className="msg-row-body">
         <span className="msg-row-title">{m.title || "Untitled"}</span>
+        {m.attachments && m.attachments.length > 0 && (
+          <span className="msg-attachments">
+            {m.attachments.map((a) => (
+              <img key={a.path} className="msg-attachment-thumb" src={a.thumbUrl} alt={a.name} loading="lazy"
+                onClick={(e) => { if (selecting) return; e.stopPropagation(); onOpenImage?.(a.path); }} />
+            ))}
+          </span>
+        )}
         <span className="msg-row-meta">
           {m.kind === "chat" && <span className="msg-ai">AI</span>}
           {(m.kind === "cover" || m.kind === "pinned") && <span className="msg-tag">{m.kind}</span>}
+          {m.attachments && m.attachments.length > 0 && <span className="msg-tag"><ImageIcon size={11} strokeWidth={2} />{m.attachments.length}</span>}
           <span className="msg-row-time">{m.time}</span>
         </span>
       </span>
@@ -226,14 +302,30 @@ function MessageRow({ m, selected, editing, onOpen, onMenu, onCommitEdit, onCanc
 
 export function MessagesView({
   openFolder, openFolderColor, frontierFolder, conversations, areas, categories, messages,
-  availableFolders, recentFolders, detailPath, detailNode, calendarOn, calendarNode,
-  masonryOn, masonryNode, wide,
-  onOpenFolder, onBack, onOpenNote, onCloseDetail, onCompose, onComposeFile, onComposeChat,
-  onRenameMessage, onDeleteMessage, onToggleCalendar, onToggleMasonry, onExpandMasonry, onOpenSettings, onQuickSwitch, onOpenClassic, onSelectView,
+  availableFolders, recentFolders, detailPath, detailNode, calendarOn, calendarNode, calAll,
+  masonryOn, masonryNode, contentsOn, contentsNode, contentsAvailable, onToggleContents,
+  filesOn, filesNode, filesAvailable, onToggleFiles, wide,
+  onOpenFolder, onBack, onOpenNote, onOpenImage, onCloseDetail, onPresent, onCompose, onComposeChat,
+  onRenameMessage, onMoveMessage, onDeleteMessage, onDeleteMessages, onMergeMessages, onToggleCalendar, onToggleCalScope, onToggleMasonry, onExpandMasonry, onOpenSettings, onQuickSwitch, onOpenClassic, onSelectView,
 }: Props) {
   const threadRef = useRef<HTMLDivElement>(null);
+  const laterRef = useRef<HTMLDivElement>(null); // B5: present/future boundary
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [menuMsg, setMenuMsg] = useState<Message | null>(null);
+  // Message being moved to another folder (shows a folder picker), + its filter.
+  const [moveMsg, setMoveMsg] = useState<Message | null>(null);
+  const [moveQuery, setMoveQuery] = useState("");
+  // B3: multi-select mode — pick messages to delete or merge into one note.
+  const [selectMode, setSelectMode] = useState(false);
+  const [sel, setSel] = useState<Set<string>>(new Set());
+  const toggleSel = (path: string) => setSel((prev) => { const n = new Set(prev); if (n.has(path)) n.delete(path); else n.add(path); return n; });
+  const exitSelect = () => { setSelectMode(false); setSel(new Set()); };
+  useEffect(() => { setSelectMode(false); setSel(new Set()); }, [openFolder]);
+  // On desktop a tapped note opens as a right-hand side pane (Slack-style)
+  // beside the thread; the user can then expand it to full screen. On phone it
+  // is always full screen. `detailFull` only applies on wide screens.
+  const [detailFull, setDetailFull] = useState(false);
+  useEffect(() => { setDetailFull(false); }, [detailPath]);
   const rowEditProps = (m: Message) => ({
     editing: editingPath === m.path,
     onMenu: () => setMenuMsg(m),
@@ -264,6 +356,7 @@ export function MessagesView({
   const [fArea, setFArea] = useState("");
   const [fCategory, setFCategory] = useState("");
   const [sOpen, setSOpen] = useState(false);
+  const [mOpen, setMOpen] = useState(false);
   const [sQuery, setSQuery] = useState("");
   const [sKinds, setSKinds] = useState<Set<string>>(new Set());
   const toggleKind = (k: string) => setSKinds((prev) => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; });
@@ -276,6 +369,9 @@ export function MessagesView({
   const pinned = messages.filter((m) => m.kind === "cover" || m.kind === "pinned");
   const stream = messages.filter((m) => m.kind !== "cover" && m.kind !== "pinned")
     .filter((m) => (!sQuery.trim() || m.title.toLowerCase().includes(sQuery.trim().toLowerCase())) && (sKinds.size === 0 || sKinds.has(KIND_BUCKET[m.kind])));
+  // B5: present scraps, then a "Later" divider, then future-scheduled scraps.
+  const streamPast = stream.filter((m) => !m.future);
+  const streamFuture = stream.filter((m) => m.future);
 
   // Always land at the bottom (newest) EVERY time the thread appears — a fresh
   // open, a folder switch, OR a remount (e.g. returning from a full-screen note
@@ -287,7 +383,19 @@ export function MessagesView({
   const threadCleanup = useRef<(() => void) | null>(null);
   const pinThread = useCallback(() => {
     const el = threadRef.current;
-    if (el && stickBottomRef.current) el.scrollTop = el.scrollHeight;
+    if (!el || !stickBottomRef.current) return;
+    // B5: if there's a "Later" (future) divider, land at the present/future
+    // boundary — the divider at the bottom edge — so the newest PAST scrap is in
+    // view and the future sits just below, waiting to be scrolled into. With no
+    // future scraps, land at the very bottom as before.
+    const later = laterRef.current;
+    if (later) {
+      const r = later.getBoundingClientRect();
+      const er = el.getBoundingClientRect();
+      el.scrollTop = Math.max(0, el.scrollTop + (r.bottom - er.top) - el.clientHeight + 8);
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
   }, []);
   const pinToBottom = useCallback(() => {
     stickBottomRef.current = true; // a (re)appearance ALWAYS forces the bottom
@@ -325,7 +433,7 @@ export function MessagesView({
   // Calendar / masonry REPLACE the message thread (they take its place in the
   // main area) rather than opening as an extra column beside it. A single note
   // is a full-screen overlay. The folders list stays as left-nav on desktop.
-  const takeover = calendarOn || masonryOn;
+  const takeover = calendarOn || masonryOn || contentsOn || filesOn;
   const noteDetail = detailPath != null && !takeover;
   const showFolders = wide ? !noteDetail : (!openFolder && !takeover && !noteDetail);
   const showThread = !!openFolder && !takeover && (wide || !noteDetail);
@@ -365,7 +473,7 @@ export function MessagesView({
       </div>
       {frontierFolder && (
         <Composer folder={frontierFolder} availableFolders={availableFolders} recentFolders={recentFolders}
-          placeholder="Capture…" onText={(t, f) => onCompose(t, f)} onFile={(f, fl) => onComposeFile(f, fl)} />
+          placeholder="Capture…" onText={(t, f, files) => onCompose(t, f, files)} />
       )}
     </div>
   );
@@ -373,15 +481,23 @@ export function MessagesView({
   const threadCol = showThread && openFolder && (
     <div className="msg-col msg-col-thread">
       <div className="messages-head">
-        {!wide && <button type="button" className="msg-back" onClick={onBack} aria-label="Back to folders"><ChevronLeft size={18} strokeWidth={2} /></button>}
+        <button type="button" className="msg-back" onClick={onBack} aria-label={wide ? "Close folder" : "Back to folders"} title={wide ? "Close folder" : "Back to folders"}><ChevronLeft size={18} strokeWidth={2} /></button>
         <span className="msg-thread-title"><span className="msg-conv-dot" style={{ background: openFolderColor }} />{openFolder}</span>
         <button type="button" className="msg-filter-btn" onClick={onQuickSwitch} aria-label="Quick switch folder"><SearchIcon size={16} strokeWidth={2} /></button>
-        <button type="button" className="msg-filter-btn" onClick={scrollThreadTop} aria-label="Scroll to top"><ArrowUpToLine size={16} strokeWidth={2} /></button>
-        <button type="button" className="msg-filter-btn" onClick={scrollThreadBottom} aria-label="Scroll to bottom"><ArrowDownToLine size={16} strokeWidth={2} /></button>
-        <button type="button" className={"msg-filter-btn" + (sQuery || sKinds.size ? " is-on" : "")} onClick={() => setSOpen((v) => !v)} aria-label="Filter scraps"><FilterIcon size={16} strokeWidth={2} /></button>
         <button type="button" className={"msg-filter-btn" + (calendarOn ? " is-on" : "")} onClick={onToggleCalendar} aria-label="Calendar for this folder"><CalendarDays size={16} strokeWidth={2} /></button>
         <button type="button" className={"msg-filter-btn" + (masonryOn ? " is-on" : "")} onClick={onToggleMasonry} aria-label="Masonry view of this folder"><LayoutGrid size={16} strokeWidth={2} /></button>
+        <button type="button" className={"msg-filter-btn" + (mOpen || sQuery || sKinds.size || selectMode || contentsOn || filesOn ? " is-on" : "")} onClick={() => setMOpen((v) => !v)} aria-label="More actions"><MoreHorizontal size={16} strokeWidth={2} /></button>
       </div>
+      {mOpen && (
+        <div className="msg-overflow">
+          {filesAvailable && <button type="button" className={"msg-overflow-item" + (filesOn ? " is-on" : "")} onClick={() => { setMOpen(false); onToggleFiles(); }}><FolderOpen size={16} strokeWidth={2} />Browse files</button>}
+          {contentsAvailable && <button type="button" className={"msg-overflow-item" + (contentsOn ? " is-on" : "")} onClick={() => { setMOpen(false); onToggleContents(); }}><FolderTree size={16} strokeWidth={2} />Folder contents</button>}
+          <button type="button" className="msg-overflow-item" onClick={() => { setMOpen(false); scrollThreadTop(); }}><ArrowUpToLine size={16} strokeWidth={2} />Scroll to top</button>
+          <button type="button" className="msg-overflow-item" onClick={() => { setMOpen(false); scrollThreadBottom(); }}><ArrowDownToLine size={16} strokeWidth={2} />Scroll to bottom</button>
+          <button type="button" className={"msg-overflow-item" + (sQuery || sKinds.size ? " is-on" : "")} onClick={() => { setMOpen(false); setSOpen((v) => !v); }}><FilterIcon size={16} strokeWidth={2} />Filter scraps</button>
+          <button type="button" className={"msg-overflow-item" + (selectMode ? " is-on" : "")} onClick={() => { setMOpen(false); if (selectMode) exitSelect(); else setSelectMode(true); }}><CheckSquare size={16} strokeWidth={2} />Select messages</button>
+        </div>
+      )}
       {sOpen && (
         <div className="msg-filter">
           <div className="msg-filter-row">
@@ -393,20 +509,33 @@ export function MessagesView({
       )}
       {pinned.length > 0 && (
         <div className="msg-pinned">
-          {pinned.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} onOpen={() => onOpenNote(m.path)} {...rowEditProps(m)} />)}
+          {pinned.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} selecting={selectMode} checked={sel.has(m.path)} onToggleSelect={() => toggleSel(m.path)} onOpen={() => onOpenNote(m.path)} onOpenImage={onOpenImage} {...rowEditProps(m)} />)}
         </div>
       )}
       <div className="msg-thread" ref={setThreadEl}>
         {stream.length === 0 && <div className="msg-empty">No scraps yet. Say something below.</div>}
-        {stream.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} onOpen={() => onOpenNote(m.path)} {...rowEditProps(m)} />)}
+        {streamPast.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} selecting={selectMode} checked={sel.has(m.path)} onToggleSelect={() => toggleSel(m.path)} onOpen={() => onOpenNote(m.path)} onOpenImage={onOpenImage} {...rowEditProps(m)} />)}
+        {streamFuture.length > 0 && <div className="msg-later" ref={laterRef}><span>Later</span></div>}
+        {streamFuture.map((m) => <MessageRow key={m.id} m={m} selected={detailPath === m.path} selecting={selectMode} checked={sel.has(m.path)} onToggleSelect={() => toggleSel(m.path)} onOpen={() => onOpenNote(m.path)} onOpenImage={onOpenImage} {...rowEditProps(m)} />)}
       </div>
-      <Composer folder={openFolder} placeholder={`Message ${openFolder}…`}
-        onText={(t) => onCompose(t, openFolder)} onFile={(f) => onComposeFile(f, openFolder)} onChat={(t) => onComposeChat(t, openFolder)} />
+      {selectMode ? (
+        <div className="msg-select-bar">
+          <button type="button" className="msg-select-cancel" onClick={exitSelect}>Cancel</button>
+          <span className="msg-select-count">{sel.size} selected</span>
+          <button type="button" className="msg-select-act" disabled={sel.size < 2} onClick={() => { const paths = [...sel]; exitSelect(); onMergeMessages(paths); }} title="Merge into one note (each a bullet)"><Combine size={16} strokeWidth={2} />Merge</button>
+          <button type="button" className="msg-select-act is-danger" disabled={sel.size === 0} onClick={() => { const paths = [...sel]; exitSelect(); onDeleteMessages(paths); }}><Trash2 size={16} strokeWidth={2} />Delete</button>
+        </div>
+      ) : (
+        <Composer folder={openFolder} placeholder={`Message ${openFolder}…`}
+          onText={(t, _f, files) => onCompose(t, openFolder, files)} onChat={(t) => onComposeChat(t, openFolder)} />
+      )}
     </div>
   );
 
-  const closeTakeover = calendarOn ? onToggleCalendar : onToggleMasonry;
-  const takeoverLabel = calendarOn ? (openFolder ? `Calendar · ${openFolder}` : "Calendar")
+  const closeTakeover = calendarOn ? onToggleCalendar : contentsOn ? onToggleContents : filesOn ? onToggleFiles : onToggleMasonry;
+  const takeoverLabel = calendarOn ? (openFolder ? (calAll ? "Calendar · All" : `Calendar · ${openFolder}`) : "Calendar")
+    : contentsOn ? (openFolder ? `Contents · ${openFolder}` : "Contents")
+    : filesOn ? (openFolder ? `Files · ${openFolder}` : "Files")
     : (openFolder ? `Grid · ${openFolder}` : "Grid");
   // Calendar / masonry take the thread's place in the main area.
   const takeoverCol = showTakeover && (
@@ -414,13 +543,19 @@ export function MessagesView({
       <div className="messages-head">
         <button type="button" className="msg-back" onClick={closeTakeover} aria-label="Back to messages"><ChevronLeft size={18} strokeWidth={2} /></button>
         <span className="msg-thread-title">{takeoverLabel}</span>
+        {calendarOn && openFolder && (
+          <button type="button" className={"msg-scope-toggle" + (calAll ? " is-on" : "")} onClick={onToggleCalScope}
+            title={calAll ? "Showing all folders — tap to scope to this folder" : `Showing ${openFolder} — tap for all folders`}>
+            {calAll ? "All folders" : openFolder}
+          </button>
+        )}
         <button type="button" className="msg-filter-btn" onClick={onQuickSwitch} aria-label="Quick switch folder"><SearchIcon size={16} strokeWidth={2} /></button>
         {masonryOn && <button type="button" className="msg-filter-btn" onClick={scrollMasonryTop} aria-label="Scroll to top of folder"><ArrowUpToLine size={16} strokeWidth={2} /></button>}
         {masonryOn && <button type="button" className="msg-filter-btn" onClick={scrollMasonryBottom} aria-label="Scroll to bottom of folder"><ArrowDownToLine size={16} strokeWidth={2} /></button>}
         <button type="button" className="msg-detail-close" onClick={closeTakeover} aria-label="Back to messages"><XIcon size={16} strokeWidth={2.2} /></button>
       </div>
-      <div className="messages-detail-body" ref={takeoverBodyRef} key={calendarOn ? "cal" : "grid"}>
-        {calendarOn ? calendarNode : masonryNode}
+      <div className="messages-detail-body" ref={takeoverBodyRef} key={calendarOn ? "cal" : contentsOn ? "contents" : filesOn ? "files" : "grid"}>
+        {calendarOn ? calendarNode : contentsOn ? contentsNode : filesOn ? filesNode : masonryNode}
       </div>
     </div>
   );
@@ -438,17 +573,18 @@ export function MessagesView({
     if (dx < 0) goNextNote(); else goPrevNote();
   };
   // A single note is ALWAYS a full-screen overlay (even on desktop).
+  const detailIsFull = !wide || detailFull;
   const noteCol = noteDetail && (
-    <div className="msg-col msg-col-detail is-fullscreen">
+    <div className={"msg-col msg-col-detail" + (detailIsFull ? " is-fullscreen" : "")}>
       <div className="messages-detail-head">
         <button type="button" className="msg-back" onClick={onCloseDetail} aria-label="Close"><ChevronLeft size={18} strokeWidth={2} /></button>
         <span className="msg-detail-spacer" />
-        {navPaths.length > 1 && (
-          <span className="msg-detail-nav">
-            <button type="button" className="msg-detail-navbtn" onClick={goPrevNote} disabled={navIndex <= 0} aria-label="Previous note"><ChevronLeft size={16} strokeWidth={2.2} /></button>
-            <button type="button" className="msg-detail-navbtn" onClick={goNextNote} disabled={navIndex < 0 || navIndex >= navPaths.length - 1} aria-label="Next note"><ChevronRight size={16} strokeWidth={2.2} /></button>
-          </span>
+        {wide && (
+          <button type="button" className="msg-filter-btn" onClick={() => setDetailFull((v) => !v)} aria-label={detailFull ? "Exit full screen" : "Full screen"} title={detailFull ? "Exit full screen" : "Full screen"}>
+            {detailFull ? <Minimize2 size={16} strokeWidth={2} /> : <Maximize2 size={16} strokeWidth={2} />}
+          </button>
         )}
+        <button type="button" className="msg-filter-btn" onClick={onPresent} aria-label="Present (slideshow)" title="Present — each line as a big slide"><Play size={16} strokeWidth={2} /></button>
         <button type="button" className="msg-filter-btn" onClick={onQuickSwitch} aria-label="Quick switch folder"><SearchIcon size={16} strokeWidth={2} /></button>
         <button type="button" className="msg-detail-close" onClick={onCloseDetail} aria-label="Close note">
           <XIcon size={16} strokeWidth={2.2} />
@@ -475,9 +611,37 @@ export function MessagesView({
               <button type="button" className="msg-action" onClick={() => { const m = menuMsg; setMenuMsg(null); setEditingPath(m.path); }}>Rename</button>
             )}
             {menuMsg.kind !== "cover" && (
+              <button type="button" className="msg-action" onClick={() => { const m = menuMsg; setMenuMsg(null); setMoveQuery(""); setMoveMsg(m); }}>Move to folder…</button>
+            )}
+            {menuMsg.kind !== "cover" && (
+              <button type="button" className="msg-action" onClick={() => { const m = menuMsg; setMenuMsg(null); setSelectMode(true); setSel(new Set([m.path])); }}>Select…</button>
+            )}
+            {menuMsg.kind !== "cover" && (
               <button type="button" className="msg-action msg-action-danger" onClick={() => { const m = menuMsg; setMenuMsg(null); onDeleteMessage(m.path); }}>Delete</button>
             )}
             <button type="button" className="msg-action msg-action-cancel" onClick={() => setMenuMsg(null)}>Cancel</button>
+          </div>
+        </div>,
+        document.body,
+      )}
+      {moveMsg && createPortal(
+        <div className="msg-dest-backdrop" onClick={() => setMoveMsg(null)}>
+          <div className="msg-dest-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="msg-dest-sheet-head">
+              <span>Move “{moveMsg.title || "Untitled"}” to…</span>
+              <button type="button" className="msg-dest-sheet-close" onClick={() => setMoveMsg(null)} aria-label="Close"><XIcon size={16} strokeWidth={2.2} /></button>
+            </div>
+            <input className="msg-dest-search" placeholder="Filter folders…" value={moveQuery} onChange={(e) => setMoveQuery(e.target.value)} autoFocus />
+            <div className="msg-dest-list">
+              {availableFolders
+                .filter((f) => f.name !== openFolder && (!moveQuery.trim() || f.name.toLowerCase().includes(moveQuery.trim().toLowerCase())))
+                .map((f) => (
+                  <button key={f.name} type="button" className="msg-dest-opt" onClick={() => { const m = moveMsg; setMoveMsg(null); onMoveMessage(m.path, f.name); }}>
+                    <span className="msg-dest-dot" style={{ background: f.color }} />
+                    <span className="msg-dest-name">{f.name}</span>
+                  </button>
+                ))}
+            </div>
           </div>
         </div>,
         document.body,

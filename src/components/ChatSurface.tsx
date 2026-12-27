@@ -10,6 +10,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { toVaultRel } from "../lib/vault";
+import { assetUrl } from "../lib/attachments";
+import { prepareAttachments, isImageFile, type AgentAttachment } from "../lib/chat-attach";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { isIosSync } from "../lib/vault";
 import { vaultFs } from "../lib/vault-fs";
 import {
   approve, cancelTurn, getAgentKey, onAgentStream, runTurn, recordUser,
@@ -22,12 +26,17 @@ import { useTextScale } from "../lib/text-scale";
 import { playEarcon } from "../lib/earcon";
 import { recordChat, recordDictation, getChatUsage, addChatUsage, chatCostOf, chatUsageDetail, formatUSD, type ChatUsage } from "../lib/usage";
 import { listen } from "@tauri-apps/api/event";
-import { Send, Volume2, Square, Wrench, AlertTriangle, Sparkles, Mic, Keyboard, Loader2, ChevronDown } from "lucide-react";
+import { Send, Volume2, Square, Wrench, AlertTriangle, Sparkles, Mic, Keyboard, Loader2, ChevronDown, Paperclip, X, Camera } from "lucide-react";
 
 interface Turn {
   role: "user" | "agent";
   text: string;
   tools: string[];
+  /** Display URLs for images attached to a user turn (asset URLs, or data URLs
+   *  for a just-sent turn before it's reloaded from the record). */
+  images?: string[];
+  /** Names of non-image attachments (PDFs) on a user turn, shown as file chips. */
+  files?: string[];
 }
 
 /** listening → transcribing → thinking → (approval) → speaking → listening. */
@@ -49,9 +58,12 @@ function isLikelyEcho(utterance: string, agentText: string): boolean {
   return matched / u.length >= 0.6;
 }
 
+const IMG_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
+
 /** Parse a `.chat.md` transcript into turns. Mirrors the writer in
- *  src-tauri/src/agent/chat.rs. */
-function parseTranscript(raw: string): Turn[] {
+ *  src-tauri/src/agent/chat.rs. `dir` is the chat's vault-relative folder, used
+ *  to resolve `![[image]]` embeds in user turns to displayable asset URLs. */
+function parseTranscript(raw: string, dir: string): Turn[] {
   let body = raw;
   if (body.startsWith("---\n")) {
     const end = body.indexOf("\n---\n", 4);
@@ -61,12 +73,22 @@ function parseTranscript(raw: string): Turn[] {
   let role: "user" | "agent" | null = null;
   let textLines: string[] = [];
   let tools: string[] = [];
+  let images: string[] = [];
+  let files: string[] = [];
   const flush = () => {
     if (!role) return;
     const text = textLines.join("\n").trim();
-    if (text || tools.length) turns.push({ role, text, tools });
+    if (text || tools.length || images.length || files.length) {
+      turns.push({
+        role, text, tools,
+        images: images.length ? images : undefined,
+        files: files.length ? files : undefined,
+      });
+    }
     textLines = [];
     tools = [];
+    images = [];
+    files = [];
   };
   for (const line of body.split("\n")) {
     const t = line.trim();
@@ -74,6 +96,14 @@ function parseTranscript(raw: string): Turn[] {
     if (t === "## Agent") { flush(); role = "agent"; continue; }
     if (role === "agent" && t.startsWith("> 🔧")) { tools.push(t.replace(/^>\s*🔧\s*/, "")); continue; }
     if (role === "agent" && /^>\s*_.*_$/.test(t)) { textLines.push(t.replace(/^>\s*_/, "").replace(/_$/, "")); continue; }
+    // A standalone attachment embed on a user turn → show it as a thumbnail
+    // (image) or a file chip (PDF), not as literal text.
+    const embed = role === "user" ? /^!\[\[([^\]]+)\]\]$/.exec(t) : null;
+    if (embed) {
+      const name = embed[1].trim();
+      if (IMG_EXT_RE.test(name)) { images.push(assetUrl(dir ? `${dir}/${name}` : name)); continue; }
+      if (/\.pdf$/i.test(name)) { files.push(name); continue; }
+    }
     textLines.push(line);
   }
   flush();
@@ -116,10 +146,20 @@ interface Props {
   onMaybeTitle?: (rel: string) => void;
 }
 
+/** Rebuild a browser File from base64 bytes (drag-drop path → File). */
+function b64ToFile(b64: string, name: string): File {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new File([bytes], name);
+}
+
 const THINKING_PHRASES = ["Thinking…", "One sec…", "Let me think…", "Working on it…", "Mulling it over…", "On it…", "Hmm, let me see…", "Digging in…"];
 
 export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
   const rel = useMemo(() => toVaultRel(path), [path]);
+  // The chat's folder (vault-relative), for resolving `![[image]]` embeds.
+  const chatDir = useMemo(() => { const i = rel.lastIndexOf("/"); return i >= 0 ? rel.slice(0, i) : ""; }, [rel]);
   // Re-apply the global zoom as an INLINE --text-scale on the chat root. On iOS
   // WebKit a :root custom-property change doesn't always repaint the chat's
   // composited scroll layer, so the transcript ignored the rail zoom; setting it
@@ -127,6 +167,13 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
   const textScale = useTextScale();
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState("");
+  // Files staged in the composer (images + text) to analyse with the next message.
+  const [pending, setPending] = useState<File[]>([]);
+  const [preparing, setPreparing] = useState(false);
+  const [dropHover, setDropHover] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const chatRootRef = useRef<HTMLDivElement | null>(null);
   const [typing, setTyping] = useState(false); // keyboard fallback visible
   const [mode, setMode] = useState<Mode>("idle");
   const [streamText, setStreamText] = useState("");
@@ -275,16 +322,16 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
   // Re-read the transcript from disk. Used on mount and when returning from Lock
   // Mode (where turns were written natively while JS was suspended).
   const reloadTranscript = useCallback(() => {
-    return vaultFs.readText(rel).then((raw) => setTurns(parseTranscript(raw))).catch(() => {});
-  }, [rel]);
+    return vaultFs.readText(rel).then((raw) => setTurns(parseTranscript(raw, chatDir))).catch(() => {});
+  }, [rel, chatDir]);
 
   // Load the transcript from disk on mount / when the file changes.
   useEffect(() => {
     let cancelled = false;
-    void vaultFs.readText(rel).then((raw) => { if (!cancelled) setTurns(parseTranscript(raw)); })
+    void vaultFs.readText(rel).then((raw) => { if (!cancelled) setTurns(parseTranscript(raw, chatDir)); })
       .catch(() => { if (!cancelled) setTurns([]); });
     return () => { cancelled = true; };
-  }, [rel]);
+  }, [rel, chatDir]);
 
   // Load this chat's accumulated cost when it opens.
   useEffect(() => { setChatUsage(getChatUsage(rel)); }, [rel]);
@@ -484,7 +531,7 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
   // Send a user turn (from voice or keyboard). `replaceLastUser` rewrites the last
   // user bubble instead of adding one. `alreadyRecorded` = the utterance was already
   // written to the record (voice capture-first), so the turn must not re-write it.
-  const sendTurn = useCallback((text: string, opts?: { replaceLastUser?: boolean; alreadyRecorded?: boolean }) => {
+  const sendTurn = useCallback((text: string, opts?: { replaceLastUser?: boolean; alreadyRecorded?: boolean; attachments?: AgentAttachment[]; imagePreviews?: string[]; fileNames?: string[] }) => {
     setError(null);
     bargeInRef.current = false;
     pendingUtteranceRef.current = null;
@@ -500,9 +547,10 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
     // Voice utterances are captured + shown as a bubble in processUtterance before
     // this runs (alreadyRecorded), so don't add a second one. Typed input adds it.
     if (!opts?.alreadyRecorded) {
+      const userTurn: Turn = { role: "user", text, tools: [], images: opts?.imagePreviews, files: opts?.fileNames };
       setTurns((prev) => opts?.replaceLastUser && prev.length && prev[prev.length - 1].role === "user"
-        ? [...prev.slice(0, -1), { role: "user", text, tools: [] }]
-        : [...prev, { role: "user", text, tools: [] }]);
+        ? [...prev.slice(0, -1), userTurn]
+        : [...prev, userTurn]);
     }
     setStreamText("");
     setStreamTools([]);
@@ -530,7 +578,7 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
     // open mic would hear as echo (and we now allow a genuine barge-in while
     // thinking). The visual "thinking" indicator carries the wait instead.
     clearFiller();
-    void runTurn(rel, text, { alreadyRecorded: opts?.alreadyRecorded })
+    void runTurn(rel, text, { alreadyRecorded: opts?.alreadyRecorded, attachments: opts?.attachments })
       .then((res) => { finalizeAgent(res.text); })   // safety net if `final` was missed
       .catch((err) => { if (!bargeInRef.current) softFail(typeof err === "string" ? err : "The agent turn failed."); })
       .finally(() => {
@@ -683,6 +731,12 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
       // (text/tools/approval). We still let "final"/"error" through so the turn
       // settles cleanly (finalizeAgent no-ops under bargeInRef).
       if (bargeInRef.current && e.kind !== "final" && e.kind !== "error") return;
+      // Drop trailing stream deltas that land AFTER the turn was finalized. A
+      // late text/note/tool event (out-of-order vs `final`) would repopulate
+      // streamText/streamTools and render a fragment below the just-committed
+      // reply — the "partial duplication" symptom. sendTurn resets finalizedRef
+      // at the start of each turn, so the next turn's deltas are still accepted.
+      if (finalizedRef.current && (e.kind === "text" || e.kind === "note" || e.kind === "tool")) return;
       switch (e.kind) {
         case "context": setLoadedChats(e.loadedChats); break;
         case "text": clearFiller(); agentSpokenRef.current = (agentSpokenRef.current + e.text).slice(-2000); setStreamText((s) => s + e.text); speakerRef.current?.push(e.text); break;
@@ -713,17 +767,105 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
   // Tear the loop down on unmount.
   useEffect(() => () => { voiceOnRef.current = false; voiceKeepaliveEnd(); voiceConvoStop(); void stopListenLoop(); void cancelTurn(); speakerRef.current?.cancel(); stopSpeaking(); }, []);
 
+  const addFiles = useCallback((files: File[]) => {
+    const keep = files.filter((f) => f && f.size > 0);
+    if (keep.length) setPending((p) => [...p, ...keep]);
+  }, []);
+  const removePending = useCallback((idx: number) => {
+    setPending((p) => p.filter((_, i) => i !== idx));
+  }, []);
+  // Thumbnails for staged files (object URLs for images, revoked on change).
+  const pendingPreviews = useMemo(
+    () => pending.map((f) => ({ name: f.name, url: isImageFile(f) ? URL.createObjectURL(f) : null })),
+    [pending],
+  );
+  useEffect(() => () => { pendingPreviews.forEach((p) => { if (p.url) URL.revokeObjectURL(p.url); }); }, [pendingPreviews]);
+
+  // Drag IN from the OS (desktop). Tauri's webview intercepts HTML5 dnd, so we
+  // use the native onDragDropEvent (absolute paths) — mirroring the folder
+  // backside. We gate on the cursor being over THIS chat so a drop meant for
+  // another pane isn't grabbed, read each dropped file's bytes, and stage them.
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let cancelled = false;
+    const overChat = (pos?: { x: number; y: number }): boolean => {
+      const el = chatRootRef.current;
+      if (!el || !pos) return false;
+      const r = el.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      const x = pos.x / dpr;
+      const y = pos.y / dpr;
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    };
+    (async () => {
+      try {
+        const handle = await getCurrentWebview().onDragDropEvent((e) => {
+          const p = e.payload as { type: "enter" | "over" | "drop" | "leave"; paths?: string[]; position?: { x: number; y: number } };
+          if (p.type === "over" || p.type === "enter") {
+            setDropHover(overChat(p.position));
+          } else if (p.type === "leave") {
+            setDropHover(false);
+          } else if (p.type === "drop") {
+            setDropHover(false);
+            if (!hasKey || !overChat(p.position)) return;
+            const paths = p.paths ?? [];
+            if (paths.length === 0) return;
+            (async () => {
+              const out: File[] = [];
+              for (const path of paths) {
+                try {
+                  const f = await vaultFs.readPathB64(path);
+                  out.push(b64ToFile(f.data_b64, f.name));
+                } catch (err) { setError(typeof err === "string" ? err : `Couldn't read ${path}`); }
+              }
+              if (out.length) { setTyping(true); addFiles(out); }
+            })();
+          }
+        });
+        if (cancelled) handle(); else unlisten = handle;
+      } catch { /* drag-drop unavailable (e.g. iOS) — attach button + paste still work */ }
+    })();
+    return () => { cancelled = true; unlisten?.(); };
+  }, [hasKey, addFiles]);
+
   const sendTyped = useCallback(() => {
     const text = input.trim();
-    if (!text || modeRef.current === "thinking") return;
+    if ((!text && pending.length === 0) || modeRef.current === "thinking" || preparing) return;
     if (!hasKey) { setError("Add your Anthropic API key in Settings to use the agent."); return; }
-    setInput("");
-    sendTurn(text);
-  }, [input, hasKey, sendTurn]);
+    if (pending.length === 0) { setInput(""); sendTurn(text); return; }
+    // Normalise attachments (images → downscaled JPEG; text files → inlined) off
+    // the send path, then fire the turn with the image blocks + a merged body.
+    setPreparing(true);
+    const files = pending;
+    void prepareAttachments(files)
+      .then(({ attachments, imagePreviews, fileNames, appendedText, rejected }) => {
+        const finalText = [text, appendedText].filter(Boolean).join("\n\n");
+        if (!finalText && attachments.length === 0) {
+          setError(rejected.length
+            ? `Couldn't attach ${rejected.map((r) => `${r.name} (${r.reason})`).join(", ")}`
+            : "Nothing to send.");
+          return;
+        }
+        if (rejected.length) setError(`Skipped ${rejected.map((r) => r.name).join(", ")} — ${rejected[0].reason}`);
+        setInput("");
+        setPending([]);
+        sendTurn(finalText, { attachments, imagePreviews, fileNames });
+      })
+      .catch((e) => setError(typeof e === "string" ? e : "Couldn't prepare the attachments."))
+      .finally(() => setPreparing(false));
+  }, [input, pending, preparing, hasKey, sendTurn]);
 
   const onKeyDown = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendTyped(); }
   }, [sendTyped]);
+
+  const onPaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData?.items ?? [])
+      .filter((it) => it.kind === "file")
+      .map((it) => it.getAsFile())
+      .filter((f): f is File => !!f);
+    if (files.length) { e.preventDefault(); addFiles(files); }
+  }, [addFiles]);
 
   const decide = useCallback((d: "once" | "all" | "reject") => {
     setApproval(null);
@@ -746,7 +888,7 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
     mode === "approval" ? "Waiting for you…" : "";
 
   return (
-    <div className="order-chat" style={{ "--text-scale": textScale } as CSSProperties}>
+    <div ref={chatRootRef} className={`order-chat${dropHover ? " is-drop-hover" : ""}`} style={{ "--text-scale": textScale } as CSSProperties}>
       {/* Running cost for THIS chat (agent + dictation). Estimate. */}
       {hasUsage && (
         <div className="order-chat-cost" title={`This chat · ${chatUsageDetail(chatUsage)}${chatUsage.nativeSeconds > 0 ? " · on-device is free" : ""} · estimated`}>
@@ -785,10 +927,24 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
                 {t.tools.map((tl, j) => <div key={j} className="order-chat-tool"><Wrench size={11} /> {tl}</div>)}
               </div>
             )}
-            {t.text && (
+            {(t.text || (t.images && t.images.length > 0) || (t.files && t.files.length > 0)) && (
               <div className="order-chat-bubble">
-                <div className="order-chat-text" style={{ fontSize: `${15 * textScale}px` }}>{t.text}</div>
-                {t.role === "agent" && <PlayButton text={t.text} />}
+                {t.images && t.images.length > 0 && (
+                  <div className="order-chat-images">
+                    {t.images.map((src, k) => (
+                      <img key={k} className="order-chat-image" src={src} alt="attachment" loading="lazy" />
+                    ))}
+                  </div>
+                )}
+                {t.files && t.files.length > 0 && (
+                  <div className="order-chat-files">
+                    {t.files.map((name, k) => (
+                      <span key={k} className="order-chat-file-chip" title={name}><Paperclip size={12} /> {name}</span>
+                    ))}
+                  </div>
+                )}
+                {t.text && <div className="order-chat-text" style={{ fontSize: `${15 * textScale}px` }}>{t.text}</div>}
+                {t.role === "agent" && t.text && <PlayButton text={t.text} />}
               </div>
             )}
           </div>
@@ -916,24 +1072,70 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
       )}
 
       {(typing || !canVoice) && (
-        <div className="order-chat-input">
-          {canVoice && (
-            <button type="button" className="order-chat-to-voice" onPointerDown={(e) => { e.preventDefault(); setTyping(false); }}
-              title="Back to voice" aria-label="Back to voice">
-              <Mic size={16} />
-            </button>
+        <div className="order-chat-compose">
+          {pendingPreviews.length > 0 && (
+            <div className="order-chat-attach-strip">
+              {pendingPreviews.map((p, i) => (
+                <div key={i} className={`order-chat-attach-chip${p.url ? " is-image" : ""}`} title={p.name}>
+                  {p.url
+                    ? <img src={p.url} alt={p.name} className="order-chat-attach-thumb" />
+                    : <span className="order-chat-attach-name">{p.name}</span>}
+                  <button type="button" className="order-chat-attach-x" onClick={() => removePending(i)} aria-label={`Remove ${p.name}`}>
+                    <X size={12} />
+                  </button>
+                </div>
+              ))}
+            </div>
           )}
-          <textarea
-            ref={taRef}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder={hasKey ? "Message the agent…  (⌘↵ to send)" : "Add an Anthropic API key in Settings first"}
-            rows={2}
-          />
-          <button type="button" className="order-chat-send" onClick={sendTyped} disabled={busy || !input.trim()} title="Send (⌘↵)">
-            <Send size={16} />
-          </button>
+          <div className="order-chat-input">
+            {canVoice && (
+              <button type="button" className="order-chat-to-voice" onPointerDown={(e) => { e.preventDefault(); setTyping(false); }}
+                title="Back to voice" aria-label="Back to voice">
+                <Mic size={16} />
+              </button>
+            )}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,application/pdf,text/*,.pdf,.md,.csv,.json,.txt,.log,.yml,.yaml"
+              style={{ display: "none" }}
+              onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }}
+            />
+            <button type="button" className="order-chat-attach-btn" onClick={() => fileInputRef.current?.click()} disabled={!hasKey}
+              title="Attach images, PDFs, or text files to analyse" aria-label="Attach files">
+              <Paperclip size={16} />
+            </button>
+            {isIosSync() && (
+              <>
+                <input
+                  ref={cameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  style={{ display: "none" }}
+                  onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }}
+                />
+                <button type="button" className="order-chat-attach-btn" onClick={() => cameraInputRef.current?.click()} disabled={!hasKey}
+                  title="Take a photo to analyse" aria-label="Take a photo">
+                  <Camera size={16} />
+                </button>
+              </>
+            )}
+            <textarea
+              ref={taRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={onKeyDown}
+              onPaste={onPaste}
+              placeholder={hasKey ? "Message the agent…  (⌘↵ to send)" : "Add an Anthropic API key in Settings first"}
+              rows={2}
+            />
+            <button type="button" className="order-chat-send" onClick={sendTyped}
+              disabled={busy || preparing || (!input.trim() && pending.length === 0)} title="Send (⌘↵)">
+              {preparing ? <Loader2 size={16} className="order-spin" /> : <Send size={16} />}
+            </button>
+          </div>
         </div>
       )}
     </div>

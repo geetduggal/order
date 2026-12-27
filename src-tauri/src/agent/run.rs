@@ -5,10 +5,10 @@
 //! `agent-stream` events; the UI never sees a filesystem path it constructed.
 
 use super::chat;
-use super::provider::{make_provider, Block, CompletionRequest, Msg, ModelProvider, DEFAULT_MODEL, MAX_TOKENS};
+use super::provider::{make_provider, Block, CompletionRequest, ImageSource, Msg, ModelProvider, DEFAULT_MODEL, MAX_TOKENS};
 use super::tools;
 use crate::vault_fs::VaultState;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -17,6 +17,64 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 
 const SYSTEM_PROMPT: &str = include_str!("system_prompt.md");
+
+/// An attachment the user added to a turn — an image or a PDF. The UI has already
+/// normalised it (images → downscaled JPEG) and chosen a timestamped vault
+/// filename. We persist the bytes into the chat's folder and hand the base64 to
+/// the model as a vision block (image) or document block (PDF).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentInput {
+    pub filename: String,
+    pub media_type: String,
+    pub data_b64: String,
+}
+
+/// Map an attachment filename to the media type the model accepts, or `None` for
+/// an unsupported type (so unrelated embeds are ignored).
+fn attachment_media_type(name: &str) -> Option<&'static str> {
+    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "pdf" => Some("application/pdf"),
+        _ => None,
+    }
+}
+
+/// Wrap a base64 source in the right block kind for its media type.
+fn attachment_block(media_type: &str, source: ImageSource) -> Block {
+    if media_type == "application/pdf" {
+        Block::Document { source }
+    } else {
+        Block::Image { source }
+    }
+}
+
+/// Pull the filenames out of Obsidian-style `![[name]]` embeds in a chat turn.
+fn attachment_embeds(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (start, _) in text.match_indices("![[") {
+        let rest = &text[start + 3..];
+        if let Some(end) = rest.find("]]") {
+            out.push(rest[..end].trim().to_string());
+        }
+    }
+    out
+}
+
+/// Read an embedded attachment from the chat's folder and wrap it as a vision or
+/// document block. Returns `None` for a missing file or an unsupported embed.
+fn load_attachment_block(root: &Path, dir_rel: &str, name: &str) -> Option<Block> {
+    let mt = attachment_media_type(name)?;
+    let rel = if dir_rel.is_empty() { name.to_string() } else { format!("{dir_rel}/{name}") };
+    let abs = super::fs_tools::resolve_in_vault(root, &rel).ok()?;
+    let bytes = std::fs::read(&abs).ok()?;
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Some(attachment_block(mt, ImageSource::base64(mt, data)))
+}
 
 /// Defense-in-depth against the system/developer prompt leaking into a reply that
 /// gets saved and spoken aloud. The prompt itself now forbids disclosure (see
@@ -81,14 +139,25 @@ fn reconstruct_history(root: &Path, chat_rel: &str) -> Vec<Msg> {
         rest.find("\n---\n").map(|i| &rest[i + 5..]).unwrap_or(rest)
     } else { &raw };
 
+    let dir_rel = Path::new(chat_rel).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let mut msgs = Vec::new();
     let mut role: Option<&str> = None;
     let mut buf = String::new();
-    let mut flush = |role: Option<&str>, buf: &mut String, msgs: &mut Vec<Msg>| {
+    let flush = |role: Option<&str>, buf: &mut String, msgs: &mut Vec<Msg>| {
         if let Some(r) = role {
             let t = buf.trim();
             if !t.is_empty() {
-                msgs.push(Msg { role: r.to_string(), content: vec![Block::Text { text: t.to_string() }] });
+                let mut content = vec![Block::Text { text: t.to_string() }];
+                // A user turn may carry `![[attachment]]` embeds — reload them as
+                // vision/document blocks so the model keeps seeing them later.
+                if r == "user" {
+                    for name in attachment_embeds(t) {
+                        if let Some(block) = load_attachment_block(root, &dir_rel, &name) {
+                            content.push(block);
+                        }
+                    }
+                }
+                msgs.push(Msg { role: r.to_string(), content });
             }
         }
         buf.clear();
@@ -199,6 +268,7 @@ fn run_turn(
     chat_rel: &str,
     dir_rel: &str,
     user_text: &str,
+    attachments: &[AttachmentInput],
     record_user: bool,
 ) -> Result<String, String> {
     let (context, loaded) = gather_context(root, dir_rel, chat_rel);
@@ -208,8 +278,32 @@ fn run_turn(
     let mut messages = reconstruct_history(root, chat_rel);
     if record_user {
         // Persist the user's turn immediately (crash safety), then include it.
-        chat::append_user(root, chat_rel, user_text)?;
-        messages.push(Msg::user_text(user_text));
+        // Attachments are written into the chat's folder and embedded in the
+        // record; the live request carries them as inline vision/document blocks.
+        let mut content: Vec<Block> = Vec::new();
+        if !user_text.trim().is_empty() {
+            content.push(Block::Text { text: user_text.to_string() });
+        }
+        let mut saved_files: Vec<String> = Vec::new();
+        for att in attachments {
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(att.data_b64.trim())
+                .map_err(|e| format!("decode attachment {}: {e}", att.filename))?;
+            let rel = if dir_rel.is_empty() { att.filename.clone() } else { format!("{dir_rel}/{}", att.filename) };
+            let abs = super::fs_tools::resolve_in_vault(root, &rel)?;
+            std::fs::write(&abs, &bytes).map_err(|e| format!("write attachment {}: {e}", att.filename))?;
+            content.push(attachment_block(&att.media_type, ImageSource::base64(att.media_type.clone(), att.data_b64.clone())));
+            saved_files.push(att.filename.clone());
+        }
+        if saved_files.is_empty() {
+            chat::append_user(root, chat_rel, user_text)?;
+        } else {
+            chat::append_user_with_images(root, chat_rel, user_text, &saved_files)?;
+        }
+        if !content.is_empty() {
+            messages.push(Msg { role: "user".into(), content });
+        }
     } else if !matches!(messages.last(), Some(m) if m.role == "user") {
         // The utterance was already captured to the record before this turn ran
         // (voice capture-first), so reconstruct_history normally read it back as the
@@ -356,7 +450,7 @@ pub fn run_turn_for(
         .unwrap_or_default();
     let model = model.map(|m| m.trim()).filter(|m| !m.is_empty()).unwrap_or(DEFAULT_MODEL).to_string();
     let provider = make_provider(provider_kind, api_key.to_string(), base_url);
-    run_turn(app, provider.as_ref(), &model, &root, chat_rel, &dir_rel, user_text, true)
+    run_turn(app, provider.as_ref(), &model, &root, chat_rel, &dir_rel, user_text, &[], true)
 }
 
 /// Capture a user utterance into the chat record WITHOUT running a turn. Used in
@@ -397,6 +491,9 @@ pub async fn agent_turn(
     create_dir: Option<String>,
     title: Option<String>,
     user_text: String,
+    // Attachments for this turn (typed input only): images (normalised to a
+    // model-friendly format/size) and PDFs, each with a timestamped vault filename.
+    attachments: Option<Vec<AttachmentInput>>,
     // Whether this turn should write the user's message to the record. Voice
     // capture-first records the utterance the moment it's spoken and passes false
     // here so it isn't duplicated; typed input (and the default) pass true.
@@ -426,7 +523,8 @@ pub async fn agent_turn(
         let dir_rel = Path::new(&chat_rel).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
         let model = model.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).unwrap_or_else(|| DEFAULT_MODEL.to_string());
         let provider = make_provider(provider.as_deref(), api_key, base_url);
-        let text = match run_turn(&app, provider.as_ref(), &model, &root, &chat_rel, &dir_rel, &user_text, record_user.unwrap_or(true)) {
+        let atts = attachments.unwrap_or_default();
+        let text = match run_turn(&app, provider.as_ref(), &model, &root, &chat_rel, &dir_rel, &user_text, &atts, record_user.unwrap_or(true)) {
             Ok(t) => t,
             Err(e) => { emit(&app, &chat_rel, serde_json::json!({ "kind": "error", "message": e.clone() })); return Err(e); }
         };

@@ -856,6 +856,7 @@ export function ViewerApp(
         <Sidebar
           view={view}
           onSelectView={setView}
+          showChatButton={false}
           folders={notableFolders}
           // Pure navigation: clicking a folder ADDS an include pill.
           selected={includeSet}

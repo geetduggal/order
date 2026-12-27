@@ -15,7 +15,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { join } from "@tauri-apps/api/path";
 import { open as openDialog, confirm as tauriConfirm, message as tauriMessage } from "@tauri-apps/plugin-dialog";
 import { vaultRoot, walkVaultMarkdown, setVaultOverride, toVaultRel, isIos, isIosSync, syncVaultRoot } from "../lib/vault";
-import { vaultFs, consumeSelfWrite, markSelfWrite, markKnownBody, readKnownBody } from "../lib/vault-fs";
+import { vaultFs, consumeSelfWrite, markSelfWrite, markKnownBody, readKnownBody, moveNoteSidecars } from "../lib/vault-fs";
 import * as finance from "../lib/finance";
 import * as reminders from "../lib/apple-reminder";
 import { getRemindersDefault } from "../lib/apple-reminder";
@@ -89,9 +89,11 @@ import { getWeekHubFolder, setWeekHubFolder as persistWeekHubFolder } from "../l
 import { getBadgeEnabled, setBadgeEnabled as persistBadgeEnabled, badgeRequestPermission, badgeSet, upcomingSaturdayIso } from "../lib/badge";
 import { slugify, dedupeSlug } from "../lib/slug";
 import { prerenderPages } from "../lib/prerender";
-import { vaultDir, embeddedImageFiles, isImagePath, assetUrl } from "../lib/attachments";
+import { vaultDir, embeddedImageFiles, isImagePath, isMediaPath, assetUrl } from "../lib/attachments";
 import { youtubeId } from "../lib/youtube";
 import { MessagesView, type Conversation, type Message } from "./MessagesView";
+import { Presentation } from "./Presentation";
+import { FileBrowser } from "./FileBrowser";
 import { FilterPillStack } from "./FilterPillStack";
 import { NotebookSection, type SectionCell } from "./NotebookSection";
 import type { Filter } from "../lib/filters";
@@ -103,7 +105,10 @@ import {
   readStoredTaxonomy,
 } from "../lib/taxonomy";
 import { planVaultMigration } from "../lib/vault-migrate";
-import { extractBaseBlock } from "../lib/list-base";
+import { extractBaseBlock, parseBase } from "../lib/list-base";
+import { isListFolder, listRender } from "../lib/list-folder";
+import { resolveListItems } from "../lib/list-resolve";
+import { ListView } from "./ListView";
 import type { ListItem, ListNoteRef } from "../lib/list-folder";
 
 const SIDEBAR_OPEN_KEY = "order.sidebar.open";
@@ -539,6 +544,78 @@ export function CardGrid() {
   // side-pane vs push.
   const [messagesFolder, setMessagesFolder] = useState<string | null>(null);
   const [messagesDetailPath, setMessagesDetailPath] = useState<string | null>(null);
+  // G31: presentation/slideshow of the open note — each line a huge slide.
+  const [presentLines, setPresentLines] = useState<string[] | null>(null);
+  const openPresentation = useCallback(async (path: string | null) => {
+    if (!path) return;
+    try {
+      const raw = await vaultFs.readText(toVaultRel(path)).catch(() => "");
+      const body = raw.replace(/^---\n[\s\S]*?\n---\r?\n/, "");
+      const rawLines = body.split(/\r?\n/);
+      // A markdown horizontal rule: a line of 3+ of the same -, *, or _ (spaces ok).
+      const isHr = (l: string) => /^\s*([-*_])\s*(\1\s*){2,}$/.test(l);
+      // Strip block + inline markdown so a slide reads as clean prose.
+      const clean = (l: string) => l
+        .replace(/^\s*#{1,6}\s+/, "")             // heading marker
+        .replace(/^\s*[-*+]\s+(\[[ xX]\]\s+)?/, "") // bullet / checkbox
+        .replace(/^\s*\d+\.\s+/, "")              // ordered list
+        .replace(/^\s*>\s?/, "")                  // blockquote
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, "")     // images
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")  // links → text
+        .replace(/(\*\*|__)(.+?)\1/g, "$2")       // bold
+        .replace(/(\*|_)(.+?)\1/g, "$2")          // italic
+        .replace(/`([^`]+)`/g, "$1")              // inline code
+        .replace(/<[^>]+>/g, "")                  // stray html (e.g. <br />)
+        .trim();
+      let slides: string[];
+      if (rawLines.some(isHr)) {
+        // G31b: horizontal rules delimit slides — each block (which may span
+        // several lines) becomes one slide, newlines preserved.
+        const blocks: string[][] = [[]];
+        for (const l of rawLines) {
+          if (isHr(l)) blocks.push([]);
+          else blocks[blocks.length - 1].push(l);
+        }
+        slides = blocks
+          .map((blk) => blk.map(clean).filter((l) => l.length > 0).join("\n"))
+          .filter((s) => s.length > 0);
+      } else {
+        // Fallback: one non-empty line per slide.
+        slides = rawLines.map(clean).filter((l) => l.length > 0 && !/^!\[/.test(l));
+      }
+      if (slides.length) setPresentLines(slides);
+    } catch (e) { console.error("present failed", e); }
+  }, []);
+  // Rename a file from the folder browser: keep its directory + extension,
+  // replace only the stem. Moves any note sidecars along with a .md.
+  const renameBrowserFile = useCallback(async (path: string, newStem: string) => {
+    const stem = newStem.trim();
+    if (!stem) return;
+    const rel = toVaultRel(path);
+    const slash = rel.lastIndexOf("/");
+    const dir = slash >= 0 ? rel.slice(0, slash) : "";
+    const oldName = rel.slice(slash + 1);
+    const extMatch = oldName.match(/(\.chat\.md|\.[^./]+)$/i);
+    const ext = extMatch ? extMatch[0] : "";
+    const safe = stem.replace(/[\\/]+/g, "-").replace(/(\.chat\.md|\.[^./]+)$/i, "").trim();
+    if (!safe) return;
+    const newName = safe + ext;
+    if (newName === oldName) return;
+    const newRel = dir ? `${dir}/${newName}` : newName;
+    try {
+      if (await vaultFs.exists(newRel)) { console.warn("rename target exists", newRel); return; }
+      await vaultFs.rename(rel, newRel);
+      if (/\.md$/i.test(oldName)) { try { await moveNoteSidecars(rel, newRel); } catch { /* no sidecars */ } }
+      const newPath = path.slice(0, path.length - oldName.length) + newName;
+      setMessagesDetailPath((p) => (p === path ? newPath : p));
+      await reloadNotes();
+    } catch (e) { console.error("rename file failed", e); }
+  }, []);
+  // B7: remember the OPEN detail note's stable id so we can follow it if its
+  // file gets renamed by any route (a note's id survives rename — setNotes keeps
+  // it). If the path goes stale but the id still resolves, redirect to the new
+  // path instead of showing a blank detail.
+  const detailNoteIdRef = useRef<string | null>(null);
   // When true, the right pane shows a calendar (filtered to messagesFolder when
   // a thread is open) instead of a note detail.
   const [messagesCalendar, setMessagesCalendar] = useState(false);
@@ -548,12 +625,36 @@ export function CardGrid() {
   // Bumped to make the masonry NotebookSection reveal ALL notes at once (the
   // "scroll to the bottom of the folder" control needs every card mounted).
   const [messagesMasonryExpand, setMessagesMasonryExpand] = useState(0);
+  // When true, the thread area is taken over by the folder's main-document
+  // list (its "contents" — the base/list the cover renders), so you can browse
+  // into them without first opening the cover note.
+  const [messagesContents, setMessagesContents] = useState(false);
+  // Folder "browse files" takeover: a directory listing of the folder on disk,
+  // including nested subfolders (e.g. a `sggs/` corpus) hidden from the flat
+  // thread. `messagesBrowseSub` is the current subpath, lifted here so it
+  // survives opening a file and reopening the browser.
+  const [messagesFiles, setMessagesFiles] = useState(false);
+  const [messagesBrowseSub, setMessagesBrowseSub] = useState<string[]>([]);
   // The in-pane calendar's OWN view (day/week/month/year/season). Switching it
   // changes the calendar inside the right pane rather than navigating the whole
   // app to the standalone calendar — so the calendar stays within the pane.
   const [messagesCalView, setMessagesCalView] = useState<"day" | "week" | "month" | "year" | "season">("week");
+  // C10: when the calendar is opened from inside a folder it shows the GLOBAL
+  // calendar (all events) by default; a header toggle narrows it to just this
+  // folder's events and back.
+  const [messagesCalAll, setMessagesCalAll] = useState(true);
   const messagesFolderRef = useRef<string | null>(messagesFolder);
   useEffect(() => { messagesFolderRef.current = messagesFolder; }, [messagesFolder]);
+  // B7 backstop: if the open detail's path goes stale (file renamed), but its
+  // stable id still resolves to a note, follow it to the new path.
+  useEffect(() => {
+    if (!messagesDetailPath) return;
+    const list = notes ?? [];
+    if (list.some((n) => n.path === messagesDetailPath)) return;
+    const id = detailNoteIdRef.current;
+    const moved = id ? list.find((n) => n.id === id) : undefined;
+    if (moved) setMessagesDetailPath(moved.path);
+  }, [notes, messagesDetailPath]);
   // The most-recently-modified Notable Folder (assigned from foldersByRecency in
   // the render body) — the default quick-add destination from the top level.
   const mostRecentFolderRef = useRef<string | null>(null);
@@ -3169,12 +3270,74 @@ export function CardGrid() {
         date, startTime: time, seconds, allDay: false, title: noteTitle, ...folderPatch,
       }, { open: input.open, body })) ?? null;
     }
+    // A large / multi-line paste can't live in the filename alone. Keep the OG
+    // "message is the filename" model for short captures, but when the text is
+    // long or spans lines, TRUNCATE the filename to a readable summary and carry
+    // the FULL text in the note body — so a raw `ls` still reads cleanly and the
+    // whole message is preserved in the note.
+    const firstLine = title.split(/\r?\n/)[0].trim();
+    if (title.includes("\n") || title.length > 80) {
+      const summary = (firstLine || title).replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().slice(0, 60).trim() || "Note";
+      const body = `${title}\n`;
+      return (await createNoteRef.current?.({
+        date, startTime: time, seconds,
+        allDay: false, title: summary, ...folderPatch,
+      }, { open: input.open, body })) ?? null;
+    }
     // Point-in-time event with seconds — no endTime (no range in the filename).
     return (await createNoteRef.current?.({
       date, startTime: time, seconds,
       allDay: false, title, ...folderPatch,
     }, { open: input.open })) ?? null;
   }, [reloadNotes]);
+
+  // Send a message WITH attachments (pasted/attached images or files). Every
+  // file is written beside the message note sharing ONE `YYYY-MM-DD HHMM SS`
+  // timestamp, and the note's body embeds them (`![[name]]` for media, `[[name]]`
+  // otherwise). The shared timestamp is what the thread uses to group the
+  // pictures under the message instead of showing them as their own rows.
+  const composeWithAttachments = useCallback(async (text: string, folder: string | undefined, files: File[]): Promise<void> => {
+    if (files.length === 0) { if (text.trim()) void quickCapture({ text, open: false, folder }); return; }
+    const now = new Date();
+    const date = isoDate();
+    const time = isoTime();
+    const seconds = now.getSeconds();
+    const hhmmss = `${time.replace(":", "")} ${String(seconds).padStart(2, "0")}`;
+    const folderRef = folder || messagesFolderRef.current || mostRecentFolderRef.current
+      || frontierFolderRef.current || homeFolderRef.current || null;
+    try {
+      const root = await vaultRoot();
+      const dir = (folderRef && noteDirByRef(folderRef)) || root;
+      const dirRel = toVaultRel(dir);
+      const embeds: string[] = [];
+      for (const f of files) {
+        const orig = f.name || (f.type.startsWith("image/") ? "Image.png" : "file");
+        const ext = (orig.match(/\.[a-z0-9]+$/i)?.[0] || (f.type.startsWith("image/") ? ".png" : "")).toLowerCase();
+        let stem = orig.replace(/\.[a-z0-9]+$/i, "").replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim() || "file";
+        // Pasted/screenshot images rarely carry a meaningful name — normalize to "Image".
+        if (f.type.startsWith("image/") && (/^(image|images|pasted[ _-]?image|screen ?shot|untitled|photo|clipboard|unknown|img[ _-]?\d*)$/i.test(stem) || stem.length > 60)) stem = "Image";
+        let base = `${date} ${hhmmss} ${stem}${ext}`;
+        let rel = dirRel ? `${dirRel}/${base}` : base;
+        for (let i = 2; await vaultFs.exists(rel); i++) {
+          base = `${date} ${hhmmss} ${stem} ${i}${ext}`;
+          rel = dirRel ? `${dirRel}/${base}` : base;
+        }
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        await vaultFs.writeBinary(rel, Array.from(bytes));
+        embeds.push(isMediaPath(base) ? `![[${base}]]` : `[[${base}]]`);
+      }
+      const bodyText = text.trim();
+      const body = (bodyText ? `${bodyText}\n\n` : "") + embeds.join("\n") + "\n";
+      // Filename title: the message text (truncated), else the lone media name.
+      const titleSrc = bodyText || (files.length === 1 ? "Attachment" : `${files.length} attachments`);
+      const title = (titleSrc.split(/\r?\n/)[0] || titleSrc).replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().slice(0, 60).trim() || "Note";
+      await createNoteRef.current?.({
+        date, startTime: time, seconds, allDay: false, title,
+        ...(folderRef ? { folder: `[[${folderRef}]]` } : {}),
+      }, { open: false, body });
+      await reloadNotes();
+    } catch (e) { console.error("compose with attachments failed:", e); }
+  }, [quickCapture, reloadNotes]);
 
   // ---- App-icon badge: count of events on the upcoming (or current) Saturday
   // in the Week Hub folder. Opt-in (Settings), updated as often as the app can
@@ -4474,6 +4637,23 @@ export function CardGrid() {
       allDay,
     });
   }, []);
+  // A plain tap/click on a calendar event opens the NOTE itself in a standalone
+  // full-screen modal (quick load — just the Card, not the pile/folder view).
+  // Synthetic chips (mw-event / todo.txt) with no backing .md file fall back to
+  // the action menu.
+  const [calNotePath, setCalNotePath] = useState<string | null>(null);
+  const openEventNoteModal = useCallback((path: string) => {
+    const note = notesRef.current?.find((n) => n.path === path);
+    if (note) { setCalNotePath(path); return; }
+    // No real note behind this chip → show the action menu instead.
+    handleEventClick(path);
+  }, [handleEventClick]);
+  useEffect(() => {
+    if (!calNotePath) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setCalNotePath(null); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [calNotePath]);
   /** Opening a todo.txt-only chip prompts to "promote" it to a real
    *  .md note — same shape as `createNote` would build from a calendar
    *  drag, but seeded from the existing line. The prompt is small +
@@ -4545,7 +4725,7 @@ export function CardGrid() {
       newBase = marker + stem2 + ext;
     }
     const newRel = dirRel ? `${dirRel}/${newBase}` : newBase;
-    try { await vaultFs.rename(rel, newRel); }
+    try { await vaultFs.rename(rel, newRel); await moveNoteSidecars(rel, newRel); }
     catch (e) { console.error("event rename failed", e); return; }
     const newPath = notePath.slice(0, notePath.length - filename.length) + newBase;
     setNotes((prev) => prev?.map((n) => (n.path === notePath ? { ...n, path: newPath, filename: newBase } : n)) ?? null);
@@ -4579,12 +4759,60 @@ export function CardGrid() {
       newBase = marker + stem2 + ext;
     }
     const newRel = dirRel ? `${dirRel}/${newBase}` : newBase;
-    try { await vaultFs.rename(rel, newRel); }
+    try { await vaultFs.rename(rel, newRel); await moveNoteSidecars(rel, newRel); }
     catch (e) { console.error("message rename failed", e); return; }
     const newPath = path.slice(0, path.length - filename.length) + newBase;
     setNotes((prev) => prev?.map((n) => (n.path === path ? { ...n, path: newPath, filename: newBase } : n)) ?? null);
     setMessagesDetailPath((p) => (p === path ? newPath : p));
   }, []);
+
+  /** Move a message (note) into another Notable Folder = physically move its
+   *  FILE into that folder's directory (membership is by directory here, no
+   *  `folder:` frontmatter). Its sidecars (drawing/sheet) and any same-second
+   *  attachment images move with it so grouped embeds keep resolving. */
+  const moveMessageToFolder = useCallback(async (path: string, folderRef: string) => {
+    const destDir = noteDirByRef(folderRef);
+    if (!destDir) return;
+    const destRel = toVaultRel(destDir);
+    const rel = toVaultRel(path);
+    const slash = rel.lastIndexOf("/");
+    const srcDirRel = slash >= 0 ? rel.slice(0, slash) : "";
+    const filename = slash >= 0 ? rel.slice(slash + 1) : rel;
+    if (srcDirRel === destRel) return; // already there
+    try {
+      // The message note itself (collision-guarded) + its sidecars.
+      let newRel = destRel ? `${destRel}/${filename}` : filename;
+      if (await vaultFs.exists(newRel)) {
+        const ext = filename.match(/(\.chat)?\.[a-z0-9]+$/i)?.[0] ?? "";
+        const stem = filename.slice(0, filename.length - ext.length);
+        for (let i = 2; i < 999; i++) {
+          const cand = destRel ? `${destRel}/${stem} ${i}${ext}` : `${stem} ${i}${ext}`;
+          if (!(await vaultFs.exists(cand))) { newRel = cand; break; }
+        }
+      }
+      await vaultFs.rename(rel, newRel);
+      await moveNoteSidecars(rel, newRel);
+      // Carry same-timestamp attachment images along (keep `![[name]]` valid).
+      const base = stripSortPrefix(filename.replace(/\.chat\.md$/i, "").replace(/\.[a-z0-9]+$/i, ""));
+      const tsm = base.match(/^(\d{4}-\d{2}-\d{2} \d{4} \d{2})\b/);
+      if (tsm) {
+        const ts = tsm[1];
+        for (const n of notesRef.current ?? []) {
+          if (!isImagePath(n.filename)) continue;
+          if (!stripSortPrefix(n.filename.replace(/\.[a-z0-9]+$/i, "")).startsWith(ts)) continue;
+          const nrel = toVaultRel(n.path);
+          const ns = nrel.lastIndexOf("/");
+          if ((ns >= 0 ? nrel.slice(0, ns) : "") !== srcDirRel) continue;
+          const nnew = destRel ? `${destRel}/${n.filename}` : n.filename;
+          try { if (!(await vaultFs.exists(nnew))) await vaultFs.rename(nrel, nnew); }
+          catch (e) { console.error("move attachment failed", e); }
+        }
+      }
+      const newPath = await join(await vaultRoot(), newRel);
+      setMessagesDetailPath((p) => (p === path ? newPath : p));
+      await reloadNotes();
+    } catch (e) { console.error("move message failed", e); }
+  }, [reloadNotes]);
 
   /** Change a calendar event's start/end time (or flip it to all-day) from
    *  the action menu. spacetime.mw is the source of truth, so the mw event is
@@ -5984,6 +6212,7 @@ export function CardGrid() {
       n++;
     }
     await vaultFs.rename(rel, newRel);
+    await moveNoteSidecars(rel, newRel);
     return join(await vaultRoot(), newRel);
   }
 
@@ -6880,7 +7109,10 @@ export function CardGrid() {
       {/* Bottom hovering dock — the five most-used controls grouped as
           a single cluster, equal-sized, sized for thumb taps. Sits
           above the bottom safe-area inset. */}
-      <div className={"bottom-dock" + (dockHidden ? " is-hidden" : "")} role="toolbar" aria-label="Main controls">
+      {/* The dock's job is to RETURN to the chat view, so it's redundant there —
+          and bottom-center it floats over the composer. Hide it in messages
+          view (every other view keeps it to get back). */}
+      <div className={"bottom-dock" + (dockHidden || view === "messages" ? " is-hidden" : "")} role="toolbar" aria-label="Main controls">
         <button
           type="button"
           className={"dock-btn dock-btn-messages" + (view === "messages" ? " is-active" : "")}
@@ -7160,20 +7392,32 @@ export function CardGrid() {
             .map((f) => {
               const fnotes = byFolder.get(folderMatchKey(f.name)) ?? [];
               if (fnotes.length === 0) return null;
-              const latest = fnotes.reduce((a, b) => ((b.mtime ?? 0) > (a.mtime ?? 0) ? b : a));
+              // "Latest" by the note's FILENAME / event DATE (sortKeyOf), NOT
+              // mtime. mtime is polluted by bulk edits (e.g. the image migration
+              // touched every folder cover), which made every folder look
+              // "just modified" and collapsed the order. Covers (`! `) carry no
+              // date → sortKey "0000-…" → never win unless the folder has
+              // nothing else, so the preview shows the newest real note.
+              const latest = fnotes.reduce((a, b) => (sortKeyOf(b) > sortKeyOf(a) ? b : a));
+              const latestSk = sortKeyOf(latest);
               const k = msgKind(latest);
               const taxo = folderTaxo.get(folderMatchKey(f.name));
-              return {
+              const conv: Conversation = {
                 ref: f.name,
                 color: folderColor(f.name),
-                time: fmtTime(sortKeyOf(latest)),
+                // Undated notes sort as "0000-…" — show a blank time, not that.
+                time: latestSk.startsWith("0000") ? "" : fmtTime(latestSk),
                 preview: msgTitle(latest),
                 previewKind: k === "chat" ? "chat" : k === "image" ? "image" : "note",
                 area: taxo?.area ?? "",
                 category: taxo?.category ?? "",
-              } as Conversation;
+              };
+              return { conv, sk: latestSk };
             })
-            .filter((c): c is Conversation => c !== null);
+            .filter((x): x is { conv: Conversation; sk: string } => x !== null)
+            // Reverse-chronological: folder whose newest note is most recent first.
+            .sort((a, b) => b.sk.localeCompare(a.sk))
+            .map((x) => x.conv);
 
           // ---- Thread for the open folder.
           const threadFolder = messagesFolder;
@@ -7194,19 +7438,105 @@ export function CardGrid() {
               })
             : [];
           const threadColor = threadFolder ? folderColor(threadFolder) : undefined;
-          const messages: Message[] = threadNotes.map((n) => {
-            const kind = msgKind(n);
-            const link = kind === "link" ? linkOf(n) : null;
-            return {
-              id: n.id,
-              path: n.path,
-              title: msgTitle(n),
-              time: fmtTime(sortKeyOf(n)),
-              kind,
-              thumbUrl: kind === "image" ? assetUrl(toVaultRel(n.path)) : (link?.thumb ?? undefined),
-              color: threadColor ?? folderColor(threadFolder ?? ""),
-            };
-          });
+          // B5: a scrap scheduled after now is "future" — it goes below a
+          // "Later" divider so you can scroll down into the future.
+          const todayIsoNow = isoDate();
+          const nowHhmm = isoTime();
+          const isFutureNote = (n: LoadedNote): boolean => {
+            const base = stripSortPrefix(n.filename.replace(/\.chat\.md$/i, "").replace(/\.[a-z0-9]+$/i, ""));
+            const p = parseEventFilename(base);
+            if (!p) return false;
+            if (p.date > todayIsoNow) return true;
+            if (p.date < todayIsoNow) return false;
+            if (p.allDay || !p.time) return false;
+            return p.time > nowHhmm;
+          };
+          // Group images filed in the SAME second as a text/chat message (they
+          // share the `YYYY-MM-DD HHMM SS` filename prefix because they were
+          // pasted/attached together). The message note embeds them in its body;
+          // here we fold them into that message as thumbnails and hide their own
+          // rows so the thread doesn't show the picture twice.
+          const tsPrefixOf = (n: LoadedNote): string | null => {
+            const base = stripSortPrefix(n.filename.replace(/\.chat\.md$/i, "").replace(/\.[a-z0-9]+$/i, ""));
+            const m = base.match(/^(\d{4}-\d{2}-\d{2} \d{4} \d{2})\b/);
+            return m ? m[1] : null;
+          };
+          const imagesByTs = new Map<string, LoadedNote[]>();
+          for (const n of threadNotes) {
+            if (msgKind(n) !== "image") continue;
+            const k = tsPrefixOf(n);
+            if (!k) continue;
+            const arr = imagesByTs.get(k); if (arr) arr.push(n); else imagesByTs.set(k, [n]);
+          }
+          const foldedImages = new Set<string>();   // image paths folded into a message
+          const attachOf = new Map<string, LoadedNote[]>(); // message path → its images
+          for (const n of threadNotes) {
+            if (msgKind(n) === "image") continue;    // only non-image notes own attachments
+            const k = tsPrefixOf(n); if (!k) continue;
+            const imgs = (imagesByTs.get(k) ?? []).filter((im) => im.path !== n.path && !foldedImages.has(im.path));
+            if (imgs.length) { attachOf.set(n.path, imgs); for (const im of imgs) foldedImages.add(im.path); }
+          }
+          const messages: Message[] = threadNotes
+            .filter((n) => !(msgKind(n) === "image" && foldedImages.has(n.path)))
+            .map((n) => {
+              const kind = msgKind(n);
+              const link = kind === "link" ? linkOf(n) : null;
+              const atts = attachOf.get(n.path);
+              return {
+                id: n.id,
+                path: n.path,
+                title: msgTitle(n),
+                time: fmtTime(sortKeyOf(n)),
+                kind,
+                future: isFutureNote(n),
+                thumbUrl: kind === "image" ? assetUrl(toVaultRel(n.path)) : (link?.thumb ?? undefined),
+                color: threadColor ?? folderColor(threadFolder ?? ""),
+                attachments: atts?.map((im) => ({ path: im.path, thumbUrl: assetUrl(toVaultRel(im.path)), name: im.filename })),
+              };
+            });
+
+          // Every image in the thread, in display order — standalone image
+          // messages AND images grouped under a message — so the full-screen
+          // viewer can swipe across everything (within a message and between
+          // messages) as one continuous gallery.
+          const threadImagePaths: string[] = [];
+          for (const m of messages) {
+            if (m.kind === "image") threadImagePaths.push(m.path);
+            if (m.attachments) for (const a of m.attachments) threadImagePaths.push(a.path);
+          }
+          const openThreadImage = (path: string) => {
+            const urls = threadImagePaths.map((p) => assetUrl(toVaultRel(p)));
+            const start = Math.max(0, threadImagePaths.indexOf(path));
+            setViewGallery({ urls: urls.length ? urls : [assetUrl(toVaultRel(path))], index: urls.length ? start : 0 });
+          };
+
+          // ---- B3: bulk ops on selected messages. Delete removes the files;
+          // merge collapses them into ONE new note (each message a bullet, in
+          // chronological order) and deletes the originals.
+          const bulkDeleteMessages = async (paths: string[]) => {
+            if (paths.length === 0) return;
+            for (const p of paths) { try { await vaultFs.remove(toVaultRel(p)); } catch (e) { console.error("bulk delete failed", p, e); } }
+            setMessagesDetailPath((d) => (d && paths.includes(d) ? null : d));
+            await reloadNotes();
+          };
+          const mergeMessagesInto = async (paths: string[]) => {
+            if (paths.length < 2) return;
+            const picked = paths
+              .map((p) => threadNotes.find((n) => n.path === p))
+              .filter((n): n is LoadedNote => !!n)
+              .sort((a, b) => sortKeyOf(a).localeCompare(sortKeyOf(b)) || (a.mtime ?? 0) - (b.mtime ?? 0));
+            if (picked.length < 2) return;
+            const titles = picked.map((n) => msgTitle(n).trim()).filter(Boolean);
+            if (titles.length === 0) return;
+            const summary = (titles[0] || "Merged notes").replace(/[\\/:*?"<>|]/g, "-").replace(/\s+/g, " ").trim().slice(0, 50).trim() || "Merged notes";
+            const body = titles.map((t) => `* ${t}`).join("\n") + "\n";
+            const folderPatch = threadFolder ? { folder: `[[${threadFolder}]]` } : {};
+            const now = new Date();
+            await createNoteRef.current?.({ date: isoDate(), startTime: isoTime(), seconds: now.getSeconds(), allDay: false, title: summary, ...folderPatch }, { open: false, body });
+            for (const n of picked) { try { await vaultFs.remove(toVaultRel(n.path)); } catch (e) { console.error("merge: delete original failed", n.path, e); } }
+            setMessagesDetailPath((d) => (d && paths.includes(d) ? null : d));
+            await reloadNotes();
+          };
 
           // ---- Detail card for the tapped message.
           const detailNote = messagesDetailPath ? (notes ?? []).find((n) => n.path === messagesDetailPath) ?? null : null;
@@ -7234,32 +7564,46 @@ export function CardGrid() {
           };
           const calNotes: NoteMeta[] = !messagesCalendar
             ? calendarNotes
-            : threadFolder
-              // One open folder → just its events.
+            : (!messagesCalAll && threadFolder)
+              // Scoped to one open folder → just its events.
               ? threadNotes.map((n) => toCalNote(n, threadColor)).filter((n): n is NoteMeta => n !== null)
-              // Folders view (no folder open) → events from ALL notable folders.
+              // Global (default) → events from ALL notable folders.
               : (notes ?? [])
                   .map((n) => { const fr = effectiveFolder(n); return fr ? toCalNote(n, folderColor(fr)) : null; })
                   .filter((n): n is NoteMeta => n !== null);
           const msgCalFcView = messagesCalView === "day" ? "timeGridDay"
             : messagesCalView === "month" ? "dayGridMonth"
             : messagesCalView === "year" ? "multiMonthYear" : "timeGridWeek";
-          const calendarNode = messagesCalendar ? (
-            <CalendarView
-              key={"msgcal-" + (threadFolder ?? "all") + "-" + messagesCalView}
-              notes={calNotes}
-              initialView={msgCalFcView}
-              initialDate={messagesCalView === "week" ? upcomingSaturdayIso() : undefined}
-              onMoveEvent={updateNoteFrontmatter}
-              onEventClick={handleEventClick}
-              onRenameEvent={renameEventTitle}
-              onCreate={promptCreate}
-              currentView={messagesCalView}
-              selectableViews={["day", "week", "month", "year"]}
-              onSelectView={(v) => setMessagesCalView(v)}
-              fill
-            />
-          ) : null;
+          // C11: the year view uses the LINEAR month-per-row calendar (the
+          // original Order year view), not FullCalendar's month-grid year.
+          const calendarNode = !messagesCalendar ? null
+            : messagesCalView === "year" ? (
+              <YearLinearView
+                key={"msgyear-" + (threadFolder ?? "all")}
+                notes={calNotes}
+                onMoveEvent={updateNoteFrontmatter}
+                onEventClick={handleEventClick}
+                onCreate={promptCreate}
+                currentView="year"
+                onSelectView={(v) => setMessagesCalView(v)}
+              />
+            ) : (
+              <CalendarView
+                key={"msgcal-" + (threadFolder ?? "all") + "-" + messagesCalView}
+                notes={calNotes}
+                initialView={msgCalFcView}
+                initialDate={messagesCalView === "week" ? upcomingSaturdayIso() : undefined}
+                onMoveEvent={updateNoteFrontmatter}
+                onEventClick={handleEventClick}
+                onEventOpen={openEventNoteModal}
+                onRenameEvent={renameEventTitle}
+                onCreate={promptCreate}
+                currentView={messagesCalView}
+                selectableViews={["day", "week", "month", "year"]}
+                onSelectView={(v) => setMessagesCalView(v)}
+                fill
+              />
+            );
 
           // Masonry: the folder rendered by the SAME NotebookSection the
           // original notable-folder view uses — Main Document centerpiece at
@@ -7303,6 +7647,74 @@ export function CardGrid() {
             );
           })() : null;
 
+          // ---- Folder "contents" takeover: the main document's list (manual
+          // bullets or a base query), surfaced IN the chat view so you can open
+          // the folder's contents without first opening the cover note.
+          const coverNote = threadFolder
+            ? ((notes ?? []).find((n) => isMainDoc(n) && folderMatchKey(stripMainDocPrefix(n.filename.replace(/\.md$/i, ""))) === folderMatchKey(threadFolder))
+              ?? (notes ?? []).find((n) => n.filename.replace(/\.md$/i, "") === threadFolder))
+            : null;
+          const contentsAvailable = !!(coverNote && isListFolder(coverNote.frontmatter));
+          const contentsNode = (messagesContents && coverNote && contentsAvailable) ? (() => {
+            const items = resolveListItems(coverNote.frontmatter, coverNote.body, vaultNotesIndex);
+            const block = extractBaseBlock(coverNote.body);
+            const parsed = block ? parseBase(block) : null;
+            const render = parsed?.view.type ?? listRender(coverNote.frontmatter) ?? "cards";
+            return (
+              <div className="msg-contents-list">
+                <ListView
+                  render={render}
+                  items={items}
+                  vaultNotes={vaultNotesIndex}
+                  onChange={() => {}}
+                  readOnly
+                  readOnlyMembership
+                  onNavigate={(ref) => {
+                    const p = notePathByRef(ref);
+                    if (!p) return;
+                    detailNoteIdRef.current = (notes ?? []).find((n) => n.path === p)?.id ?? null;
+                    setMessagesDetailPath(p);
+                  }}
+                  noteDir={vaultDir(toVaultRel(coverNote.path))}
+                />
+              </div>
+            );
+          })() : null;
+
+          // ---- Folder "browse files" takeover: the notable folder's real
+          // on-disk directory (including nested subfolders like `sggs/` that the
+          // flat thread hides). Derived from the already-loaded notes.
+          const folderDirRel = threadFolder ? (() => {
+            const key = folderMatchKey(threadFolder);
+            for (const n of (notes ?? [])) {
+              const parts = toVaultRel(n.path).split("/");
+              if (parts.length >= 3 && folderMatchKey(parts[2]) === key) return parts.slice(0, 3).join("/");
+            }
+            return null;
+          })() : null;
+          const browseFiles = folderDirRel
+            ? (notes ?? [])
+                .map((n) => ({ rel: toVaultRel(n.path), path: n.path }))
+                .filter((f) => f.rel.startsWith(folderDirRel + "/"))
+            : [];
+          const filesAvailable = browseFiles.length > 0;
+          const filesNode = (messagesFiles && folderDirRel) ? (
+            <FileBrowser
+              rootDir={folderDirRel}
+              rootName={threadFolder ?? ""}
+              files={browseFiles}
+              sub={messagesBrowseSub}
+              onSub={setMessagesBrowseSub}
+              onOpenNote={(p) => {
+                if (isImagePath(p)) { openThreadImage(p); return; }
+                detailNoteIdRef.current = (notes ?? []).find((n) => n.path === p)?.id ?? null;
+                setMessagesFiles(false);
+                setMessagesDetailPath(p);
+              }}
+              onRenameFile={(p, newStem) => { void renameBrowserFile(p, newStem); }}
+            />
+          ) : null;
+
           return (
             <MessagesView
               openFolder={messagesFolder}
@@ -7320,36 +7732,49 @@ export function CardGrid() {
               calendarNode={calendarNode}
               masonryOn={messagesMasonry}
               masonryNode={masonryNode}
+              contentsOn={messagesContents}
+              contentsNode={contentsNode}
+              contentsAvailable={contentsAvailable}
+              onToggleContents={() => setMessagesContents((v) => { const nv = !v; if (nv) { setMessagesCalendar(false); setMessagesMasonry(false); setMessagesFiles(false); setMessagesDetailPath(null); } return nv; })}
+              filesOn={messagesFiles}
+              filesNode={filesNode}
+              filesAvailable={filesAvailable}
+              onToggleFiles={() => setMessagesFiles((v) => { const nv = !v; if (nv) { setMessagesCalendar(false); setMessagesMasonry(false); setMessagesContents(false); setMessagesDetailPath(null); setMessagesBrowseSub([]); } return nv; })}
               wide={wideScreen}
-              onOpenFolder={(ref) => { setMessagesFolder(ref); setMessagesDetailPath(null); setMessagesCalendar(false); setMessagesMasonry(false); markFolderRecent(ref); }}
-              onBack={() => { setMessagesFolder(null); setMessagesDetailPath(null); setMessagesCalendar(false); setMessagesMasonry(false); }}
+              onOpenFolder={(ref) => { setMessagesFolder(ref); setMessagesDetailPath(null); setMessagesCalendar(false); setMessagesMasonry(false); setMessagesContents(false); setMessagesFiles(false); setMessagesBrowseSub([]); markFolderRecent(ref); }}
+              onBack={() => { setMessagesFolder(null); setMessagesDetailPath(null); setMessagesCalendar(false); setMessagesMasonry(false); setMessagesContents(false); setMessagesFiles(false); setMessagesBrowseSub([]); }}
               onOpenNote={(path) => {
                 // Tapping an image jumps straight to the zoomable image viewer,
                 // loaded with ALL the thread's images so you can swipe between
                 // them. Everything else opens in the full-screen note detail.
-                if (isImagePath(path)) {
-                  const imgPaths = messages.filter((m) => m.kind === "image").map((m) => m.path);
-                  const urls = imgPaths.map((p) => assetUrl(toVaultRel(p)));
-                  const start = Math.max(0, imgPaths.indexOf(path));
-                  setViewGallery({ urls: urls.length ? urls : [assetUrl(toVaultRel(path))], index: urls.length ? start : 0 });
-                  return;
-                }
+                if (isImagePath(path)) { openThreadImage(path); return; }
+                detailNoteIdRef.current = (notes ?? []).find((n) => n.path === path)?.id ?? null;
                 setMessagesCalendar(false); setMessagesMasonry(false); setMessagesDetailPath(path);
                 // Chats + HTML fill the full-screen detail via CSS (see
                 // .msg-col-detail.is-fullscreen rules) — the transcript/iframe
                 // use the whole screen and the composer pins to the bottom.
               }}
+              onOpenImage={(path) => openThreadImage(path)}
               onCloseDetail={() => setMessagesDetailPath(null)}
-              onCompose={(text, folder) => { void quickCapture({ text, open: false, folder: folder ?? messagesFolder ?? undefined }); }}
-              onComposeFile={(file, folder) => { void quickCapture({ imageFile: file, open: false, folder: folder ?? messagesFolder ?? undefined }); }}
+              onPresent={() => { void openPresentation(messagesDetailPath); }}
+              onCompose={(text, folder, files) => {
+                const dest = folder ?? messagesFolder ?? undefined;
+                if (files && files.length) void composeWithAttachments(text, dest, files);
+                else void quickCapture({ text, open: false, folder: dest });
+              }}
               onComposeChat={(text, folder) => { void composeChat(folder, text); }}
               onRenameMessage={(path, title) => { void renameNoteTitle(path, title); }}
+              onMoveMessage={(path, folderRef) => { void moveMessageToFolder(path, folderRef); }}
               onDeleteMessage={(path) => { void (async () => {
                 try { await vaultFs.remove(toVaultRel(path)); setMessagesDetailPath((p) => (p === path ? null : p)); await reloadNotes(); }
                 catch (e) { console.error("delete message failed", e); }
               })(); }}
-              onToggleCalendar={() => setMessagesCalendar((v) => { const nv = !v; if (nv) { setMessagesMasonry(false); setMessagesDetailPath(null); } return nv; })}
-              onToggleMasonry={() => setMessagesMasonry((v) => { const nv = !v; if (nv) { setMessagesCalendar(false); setMessagesDetailPath(null); } return nv; })}
+              onDeleteMessages={(paths) => { void bulkDeleteMessages(paths); }}
+              onMergeMessages={(paths) => { void mergeMessagesInto(paths); }}
+              calAll={messagesCalAll}
+              onToggleCalScope={() => setMessagesCalAll((v) => !v)}
+              onToggleCalendar={() => setMessagesCalendar((v) => { const nv = !v; if (nv) { setMessagesMasonry(false); setMessagesContents(false); setMessagesFiles(false); setMessagesDetailPath(null); setMessagesCalAll(true); } return nv; })}
+              onToggleMasonry={() => setMessagesMasonry((v) => { const nv = !v; if (nv) { setMessagesCalendar(false); setMessagesContents(false); setMessagesFiles(false); setMessagesDetailPath(null); } return nv; })}
               onExpandMasonry={() => setMessagesMasonryExpand((n) => n + 1)}
               onOpenSettings={() => setSettingsOpen(true)}
               onQuickSwitch={() => setPaletteOpen(true)}
@@ -7415,6 +7840,7 @@ export function CardGrid() {
             initialView="timeGridDay"
             onMoveEvent={updateNoteFrontmatter}
             onEventClick={handleEventClick}
+            onEventOpen={openEventNoteModal}
             onRenameEvent={renameEventTitle}
             onCreate={promptCreate}
             currentView="day"
@@ -7562,6 +7988,7 @@ export function CardGrid() {
             initialDate={upcomingSaturdayIso()}
             onMoveEvent={updateNoteFrontmatter}
             onEventClick={handleEventClick}
+            onEventOpen={openEventNoteModal}
             selectMode={selectMode}
             selectedIds={selectedEventIds}
             onToggleSelect={toggleSelectEvent}
@@ -7585,6 +8012,7 @@ export function CardGrid() {
             initialView="multiMonthYear"
             onMoveEvent={updateNoteFrontmatter}
             onEventClick={handleEventClick}
+            onEventOpen={openEventNoteModal}
             onRenameEvent={renameEventTitle}
             onCreate={promptCreate}
             currentView="month"
@@ -7622,7 +8050,7 @@ export function CardGrid() {
         )}
       </main>
 
-      {sidebarOpen && (
+      {sidebarOpen && view !== "messages" && (
         <div
           className="sidebar-resize"
           role="separator"
@@ -7785,6 +8213,31 @@ export function CardGrid() {
           onClose={() => setViewGallery(null)}
         />
       )}
+      {presentLines && (
+        <Presentation lines={presentLines} onClose={() => setPresentLines(null)} />
+      )}
+      {/* Calendar → tap an event → the note opens here as a standalone
+          full-screen modal (just its Card, no pile/folder view). */}
+      {calNotePath && (() => {
+        const note = notes.find((n) => n.path === calNotePath);
+        if (!note) return null;
+        return (
+          <div className="cal-note-modal" onClick={() => setCalNotePath(null)}>
+            <div className="cal-note-modal-inner" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="cal-note-modal-close"
+                aria-label="Close"
+                title="Close"
+                onClick={() => setCalNotePath(null)}
+              >
+                <XCircle size={20} strokeWidth={2.2} />
+              </button>
+              {cardNode(note)}
+            </div>
+          </div>
+        );
+      })()}
       {settingsOpen && (
         <SettingsPanel
           onChangeVault={handleChangeVault}

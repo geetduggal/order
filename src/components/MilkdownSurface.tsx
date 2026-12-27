@@ -4,13 +4,18 @@
 // react to `initial` prop changes after mount: this surface is a
 // single-edit-session component.
 
-import { forwardRef, memo, useEffect, useImperativeHandle, useRef } from "react";
-import { Crepe } from "@milkdown/crepe";
+import { forwardRef, memo, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Crepe, CrepeFeature } from "@milkdown/crepe";
 import "@milkdown/crepe/theme/common/style.css";
 import "@milkdown/crepe/theme/frame.css";
 import { editorViewCtx, parserCtx, serializerCtx } from "@milkdown/kit/core";
 import { Slice } from "@milkdown/kit/prose/model";
+import type { NodeType } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
+import { sinkListItem, liftListItem, wrapInList } from "@milkdown/kit/prose/schema-list";
+import { undo } from "@milkdown/kit/prose/history";
+import { List as ListIcon, Undo2 as UndoIcon, IndentDecrease, IndentIncrease } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { vaultRoot } from "../lib/vault";
 import { ATTACHMENTS_DIRNAME, attachmentAssetPrefix, deflateImageEmbeds, isImagePath } from "../lib/attachments";
@@ -27,6 +32,7 @@ import { tightenListSpacing } from "../lib/list-folder";
 import { wikilinkProsePlugin, wikilinkAutocompletePlugin } from "../lib/milkdown-wikilink";
 import { linkKeymapPlugin } from "../lib/milkdown-link-keymap";
 import { listKeymapPlugin } from "../lib/milkdown-list-keymap";
+import { noHardbreakPlugin } from "../lib/milkdown-no-hardbreak";
 import { youtubeEmbedPlugin } from "../lib/milkdown-youtube";
 import { videoEmbedPlugin } from "../lib/milkdown-video";
 import { mermaidPlugin } from "../lib/milkdown-mermaid";
@@ -105,6 +111,10 @@ export interface MilkdownHandle {
   replaceContent: (markdown: string) => boolean;
   /** Insert markdown at the current selection (used for dropped attachments). */
   insertMarkdown: (markdown: string) => boolean;
+  /** Indent (sink) / outdent (lift) the current list item. Powers the mobile
+   *  toolbar, where there's no Tab key. Returns false when not in a list. */
+  indentList: () => boolean;
+  outdentList: () => boolean;
 }
 
 type Props = {
@@ -148,6 +158,46 @@ const MilkdownSurfaceInner = forwardRef<MilkdownHandle, Props>(function Milkdown
   // just handed us — the card marks itself dirty and saves, the save wakes
   // the watcher, the watcher calls replaceContent again: a write loop.
   const applyingExternalRef = useRef(false);
+  // True while this editor's ProseMirror surface holds focus — gates the mobile
+  // indent/outdent overlay (only the focused editor shows it).
+  const [focused, setFocused] = useState(false);
+
+  // Indent (sink) / outdent (lift) the current list item. Shared by the
+  // imperative handle and the on-screen mobile toolbar. Re-focuses the editor
+  // so tapping a button (which we keep from stealing focus via preventDefault)
+  // leaves the caret where it was.
+  // Generic: run a ProseMirror command against the live editor view, keeping
+  // focus so the mobile toolbar (which preventDefaults pointerdown) doesn't
+  // drop the caret.
+  const runEditorCmd = (make: (view: import("@milkdown/kit/prose/view").EditorView) => boolean): boolean => {
+    const crepe = crepeRef.current;
+    if (!crepe) return false;
+    let ok = false;
+    crepe.editor.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      ok = make(view);
+      view.focus();
+    });
+    return ok;
+  };
+  const runListCmd = (lift: boolean): boolean => runEditorCmd((view) => {
+    const itemType = view.state.schema.nodes.list_item as NodeType | undefined;
+    if (!itemType) return false;
+    return (lift ? liftListItem(itemType) : sinkListItem(itemType))(view.state, view.dispatch);
+  });
+  // Toggle a bullet list: if the caret is already inside one, lift out; else
+  // wrap the selection in a bullet list.
+  const toggleBulletList = (): boolean => runEditorCmd((view) => {
+    const bl = view.state.schema.nodes.bullet_list;
+    const li = view.state.schema.nodes.list_item;
+    if (!bl) return false;
+    const { $from } = view.state.selection;
+    for (let d = $from.depth; d > 0; d--) {
+      if ($from.node(d).type === bl) return li ? liftListItem(li)(view.state, view.dispatch) : false;
+    }
+    return wrapInList(bl)(view.state, view.dispatch);
+  });
+  const undoEdit = (): boolean => runEditorCmd((view) => undo(view.state, view.dispatch));
 
   useImperativeHandle(ref, () => ({
     replaceContent(markdown: string): boolean {
@@ -198,6 +248,8 @@ const MilkdownSurfaceInner = forwardRef<MilkdownHandle, Props>(function Milkdown
       });
       return true;
     },
+    indentList(): boolean { return runListCmd(false); },
+    outdentList(): boolean { return runListCmd(true); },
   }), []);
   useEffect(() => { wikiNotesRef.current = wikiNotes ?? []; }, [wikiNotes]);
   const onWikiNavigateRef = useRef(onWikiNavigate);
@@ -211,13 +263,29 @@ const MilkdownSurfaceInner = forwardRef<MilkdownHandle, Props>(function Milkdown
   useEffect(() => { onImageUploadRef.current = onImageUpload; }, [onImageUpload]);
   useEffect(() => { pathDirRef.current = noteDir ?? ""; }, [noteDir]);
 
+  // Show the mobile indent overlay only while this editor is focused. The
+  // overlay buttons use preventDefault on pointerdown so they don't steal focus.
+  useEffect(() => {
+    const el = host.current;
+    if (!el) return;
+    const on = () => setFocused(true);
+    const off = () => setFocused(false);
+    el.addEventListener("focusin", on);
+    el.addEventListener("focusout", off);
+    return () => { el.removeEventListener("focusin", on); el.removeEventListener("focusout", off); };
+  }, []);
+
   useEffect(() => {
     if (!host.current) return;
     let cancelled = false;
     let crepe: Crepe | null = null;
     let copyCleanup: (() => void) | null = null;
 
-    crepe = new Crepe({ root: host.current, defaultValue: initial });
+    // E17: disable Crepe's LaTeX feature. It treats `$…$` as inline math, which
+    // mangles ordinary currency text (e.g. "she gets ~$631K equity, I get $213K"
+    // renders the span between the dollar signs as italic math). Notes here use
+    // `$` for money, not math, so turn math parsing off entirely.
+    crepe = new Crepe({ root: host.current, defaultValue: initial, features: { [CrepeFeature.Latex]: false } });
     crepeRef.current = crepe;
     // Register the wikilink decoration plugin before create() so it's
     // part of the editor's plugin set. (SPIKE: verify Crepe applies a
@@ -236,6 +304,8 @@ const MilkdownSurfaceInner = forwardRef<MilkdownHandle, Props>(function Milkdown
       if (!readOnly) crepe.editor.use(linkKeymapPlugin());
       // Tab / Shift-Tab → indent / outdent the current list item.
       if (!readOnly) crepe.editor.use(listKeymapPlugin());
+      // Shift-Enter → a new paragraph, never a `<br/>` hard break.
+      if (!readOnly) crepe.editor.use(noHardbreakPlugin());
     } catch (err) {
       console.warn("link keymap registration failed:", err);
     }
@@ -678,7 +748,42 @@ const MilkdownSurfaceInner = forwardRef<MilkdownHandle, Props>(function Milkdown
     }
   }
 
-  return <div className="milkdown-host" ref={host} onKeyDown={onKeyDown} />;
+  return (
+    <>
+      <div className="milkdown-host" ref={host} onKeyDown={onKeyDown} />
+      {focused && !readOnly && createPortal(
+        // Portaled to <body> so no transformed ancestor offsets its fixed
+        // position; CSS shows it only on touch devices, docked above the keyboard.
+        <div className="order-list-indent-bar" role="toolbar" aria-label="Editor controls">
+          <button
+            type="button"
+            aria-label="Undo"
+            title="Undo"
+            onPointerDown={(e) => { e.preventDefault(); undoEdit(); }}
+          ><UndoIcon size={20} strokeWidth={2.1} /></button>
+          <button
+            type="button"
+            aria-label="Bullet list"
+            title="Bullet list"
+            onPointerDown={(e) => { e.preventDefault(); toggleBulletList(); }}
+          ><ListIcon size={20} strokeWidth={2.1} /></button>
+          <button
+            type="button"
+            aria-label="Outdent"
+            title="Outdent"
+            onPointerDown={(e) => { e.preventDefault(); runListCmd(true); }}
+          ><IndentDecrease size={20} strokeWidth={2.1} /></button>
+          <button
+            type="button"
+            aria-label="Indent"
+            title="Indent"
+            onPointerDown={(e) => { e.preventDefault(); runListCmd(false); }}
+          ><IndentIncrease size={20} strokeWidth={2.1} /></button>
+        </div>,
+        document.body,
+      )}
+    </>
+  );
 });
 
 // The editor DOM is managed imperatively (Crepe/ProseMirror), so re-rendering

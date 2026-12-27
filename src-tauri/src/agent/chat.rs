@@ -98,6 +98,24 @@ pub fn append_user(root: &Path, rel: &str, text: &str) -> Result<(), String> {
     append(root, rel, &format!("## You\n\n{}\n\n", text.trim()))
 }
 
+/// Append a user turn carrying image attachments: the text (if any) followed by
+/// one Obsidian-style `![[filename]]` embed per image. The embeds make the images
+/// render in the transcript AND let `reconstruct_history` re-attach them as vision
+/// blocks on later turns (so the model keeps "seeing" them across the conversation).
+pub fn append_user_with_images(root: &Path, rel: &str, text: &str, image_files: &[String]) -> Result<(), String> {
+    let mut body = String::from("## You\n\n");
+    let t = text.trim();
+    if !t.is_empty() {
+        body.push_str(t);
+        body.push_str("\n\n");
+    }
+    for f in image_files {
+        body.push_str(&format!("![[{f}]]\n"));
+    }
+    body.push('\n');
+    append(root, rel, &body)
+}
+
 /// Append the agent's turn: its prose, plus a compact record of any tool calls.
 /// `tool_lines` are pre-formatted one-liners like `read_file(notes/todo.md) → ok`.
 pub fn append_agent(root: &Path, rel: &str, text: &str, tool_lines: &[String]) -> Result<(), String> {

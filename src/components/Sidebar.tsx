@@ -84,6 +84,9 @@ interface Props {
   order?: { ref: string; categories: { ref: string; folders: string[] }[] }[];
   /** Optional content rendered above the View switcher. */
   header?: import("react").ReactNode;
+  /** Show the "Chat" return-to-messages header. Defaults to true in the
+   *  app; the published viewer passes false (it has no chat view). */
+  showChatButton?: boolean;
   /** Optional content rendered between the View switcher and the
    *  Areas/Categories/Folders drill — the host uses this for the
    *  active filter pill stack so pills sit prominently at the top of
@@ -221,6 +224,7 @@ export function Sidebar({
   onRenameFolder,
   order,
   header,
+  showChatButton = true,
   filters,
   footer,
   onToggleAreaFilter,
@@ -257,10 +261,12 @@ export function Sidebar({
 
   return (
     <aside className="pane-right" style={scaleStyle}>
-      <button type="button" className="sb-to-chat" onClick={() => onSelectView("messages" as View)} title="Back to chat view">
-        <MessagesSquare size={15} strokeWidth={2} />
-        <span>Chat</span>
-      </button>
+      {showChatButton && (
+        <button type="button" className="sb-to-chat" onClick={() => onSelectView("messages" as View)} title="Back to chat view">
+          <MessagesSquare size={15} strokeWidth={2} />
+          <span>Chat</span>
+        </button>
+      )}
       {header && <section className="sb-section sb-header-slot">{header}</section>}
       {/* View picker is in the calendar surface itself now; Sidebar
           stays focused on the taxonomy + filter pile. The view prop

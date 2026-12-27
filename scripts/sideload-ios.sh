@@ -23,6 +23,37 @@ cd "$(dirname "$0")/.."
 
 BUNDLE_ID="com.geetduggal.order"
 
+# ── Re-apply tracked native iOS sources ─────────────────────────────────────
+# src-tauri/gen/apple/ is generated + git-ignored, so hand-written native code
+# there is disposable. We keep the master copies in the TRACKED
+# src-tauri/ios-native/ and copy them into the generated Sources dir before each
+# build. xcodegen's `sources: - path: Sources` glob compiles them automatically,
+# so a full `tauri ios` regen can never lose them — the next sideload restores
+# them. (Currently: OrderKeyboardAccessory.mm — the note-editor keyboard bar.)
+NATIVE_SRC="$PWD/src-tauri/ios-native"
+NATIVE_DST="$PWD/src-tauri/gen/apple/Sources/order"
+if [ -d "$NATIVE_SRC" ]; then
+  mkdir -p "$NATIVE_DST"
+  shopt -s nullglob
+  injected=0
+  for f in "$NATIVE_SRC"/*.mm "$NATIVE_SRC"/*.m "$NATIVE_SRC"/*.swift "$NATIVE_SRC"/*.h; do
+    cp "$f" "$NATIVE_DST/" && echo "==> Injected native source: $(basename "$f")" && injected=1
+  done
+  shopt -u nullglob
+  # `tauri ios build` reuses the cached .xcodeproj and does NOT re-glob Sources,
+  # so a newly-injected file wouldn't compile. Re-run xcodegen (from the tracked
+  # project.yml, whose `sources: Sources` glob now sees the file) to rebuild the
+  # pbxproj. Reproduces Tauri's own project incl. the Rust build phase, plus ours.
+  if [ "$injected" = 1 ] && command -v xcodegen >/dev/null 2>&1; then
+    # project.yml ships deploymentTarget iOS 14.0, but current Xcode rejects
+    # anything below 15.0 (Tauri patches this after its own generation). Bump it
+    # so our xcodegen run produces a buildable project. Idempotent.
+    /usr/bin/sed -i '' 's/iOS: 14\.0/iOS: 15.0/' "$PWD/src-tauri/gen/apple/project.yml" 2>/dev/null || true
+    ( cd "$PWD/src-tauri/gen/apple" && xcodegen generate >/dev/null ) \
+      && echo "==> Regenerated Xcode project (xcodegen) with native sources"
+  fi
+fi
+
 echo "==> Building unsigned app (tauri ios build --no-sign)…"
 # Tauri embeds the web frontend into the Rust binary at COMPILE time — its
 # build script (tauri_build::build) processes `dist` into

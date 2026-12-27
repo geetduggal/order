@@ -58,6 +58,10 @@ interface Props {
   /** Pointer x/y are forwarded so the parent can anchor an action menu
    *  next to the click instead of jumping straight into the note. */
   onEventClick?: (path: string, coords?: { x: number; y: number }) => void;
+  /** Plain tap/click on an event → open the note itself (full-screen modal).
+   *  The action menu moves to long-press / right-click (onEventClick above).
+   *  Falls back to onEventClick when not provided. */
+  onEventOpen?: (path: string) => void;
   /** Bulk-select mode: clicking an event toggles selection instead of opening
    *  the action menu. `selectedIds` drives the highlight. */
   selectMode?: boolean;
@@ -502,10 +506,49 @@ export const CalendarView = forwardRef<CalendarViewHandle, Props>(function Calen
     // Bulk-select mode: a click just toggles selection — no menu, no rename.
     if (props.selectMode) { props.onToggleSelect?.(arg.event.id); return; }
     const e = arg.jsEvent as MouseEvent;
-    // Single click opens the action menu. Renaming now lives in the menu's
-    // frontmatter section (matching notes), so there's no double-click-to-rename
-    // path to defer against — open immediately.
-    props.onEventClick?.(arg.event.id, { x: e.clientX, y: e.clientY });
+    // A long-press/right-click sets this flag in eventDidMount and already fired
+    // the action menu — swallow the click FullCalendar synthesizes afterward so
+    // we don't ALSO open the note.
+    const el = arg.el as HTMLElement & { __orderMenuFired?: boolean };
+    if (el.__orderMenuFired) { el.__orderMenuFired = false; return; }
+    // Plain tap/click opens the NOTE itself in a full-screen modal (quick load).
+    // The action menu now lives on long-press / right-click.
+    if (props.onEventOpen) props.onEventOpen(arg.event.id);
+    else props.onEventClick?.(arg.event.id, { x: e.clientX, y: e.clientY });
+  }
+
+  // Attach long-press (touch) and right-click (contextmenu) to each event so
+  // they open the action menu, leaving a plain tap/click to open the note.
+  function handleEventDidMount(arg: { el: HTMLElement; event: { id: string } }) {
+    const el = arg.el as HTMLElement & { __orderMenuFired?: boolean };
+    const id = arg.event.id;
+    if (!id) return;
+    const fireMenu = (x: number, y: number) => {
+      if (props.selectMode) return;
+      el.__orderMenuFired = true;
+      props.onEventClick?.(id, { x, y });
+    };
+    el.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fireMenu((e as MouseEvent).clientX, (e as MouseEvent).clientY);
+    });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let sx = 0, sy = 0;
+    const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    el.addEventListener("touchstart", (e) => {
+      const t = (e as TouchEvent).touches[0];
+      if (!t) return;
+      sx = t.clientX; sy = t.clientY;
+      clear();
+      timer = setTimeout(() => { timer = null; fireMenu(sx, sy); }, 500);
+    }, { passive: true });
+    el.addEventListener("touchmove", (e) => {
+      const t = (e as TouchEvent).touches[0];
+      if (t && (Math.abs(t.clientX - sx) > 10 || Math.abs(t.clientY - sy) > 10)) clear();
+    }, { passive: true });
+    el.addEventListener("touchend", clear, { passive: true });
+    el.addEventListener("touchcancel", clear, { passive: true });
   }
 
   // Turn an event's `.order-event-title` into an inline-editable field.
@@ -791,6 +834,7 @@ export const CalendarView = forwardRef<CalendarViewHandle, Props>(function Calen
         eventDrop={handleEventDrop}
         eventResize={handleEventResize}
         eventClick={handleEventClick}
+        eventDidMount={handleEventDidMount}
         select={handleSelect}
       />
     </div>

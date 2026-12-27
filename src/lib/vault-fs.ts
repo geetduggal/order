@@ -161,6 +161,10 @@ export const vaultFs = {
    *  (with `-N` suffix if there was a name collision). */
   importFiles: (sources: string[], destRel: string) =>
     invoke<string[]>("vault_import_files", { sources, destRel }),
+  // Read an external (non-vault) file's bytes as base64 — for chat drag-and-drop,
+  // where Tauri hands us an absolute OS path rather than a browser File.
+  readPathB64: (path: string) =>
+    invoke<{ name: string; data_b64: string }>("read_path_b64", { path }),
   // ---------- Full-text search ----------
   ftsBuild: () => invoke<number>("fts_build_index"),
   ftsLoad: () => invoke<number>("fts_load_index"),
@@ -191,3 +195,19 @@ export const vaultFs = {
    *  was made within the last 60 seconds (returns that path instead). */
   backup: () => invoke<string>("vault_backup"),
 };
+
+/** When a `.md` note is renamed, its sidecar editors — the Excalidraw drawing
+ *  (`.excalidraw`) and the spreadsheet (`.sheet.html`) — must move with it,
+ *  since they're keyed by the note's base name. Without this, a rename orphans
+ *  the drawing/sheet and it "disappears" (the note then seeds a fresh empty
+ *  sidecar at the new name). Best-effort per sidecar; missing ones are skipped.
+ *  `oldRel`/`newRel` are vault-relative and must both end in `.md`. */
+export async function moveNoteSidecars(oldRel: string, newRel: string): Promise<void> {
+  if (!/\.md$/i.test(oldRel) || !/\.md$/i.test(newRel) || oldRel === newRel) return;
+  for (const swap of [".excalidraw", ".sheet.html"]) {
+    const from = oldRel.replace(/\.md$/i, swap);
+    const to = newRel.replace(/\.md$/i, swap);
+    try { if (await vaultFs.exists(from)) await vaultFs.rename(from, to); }
+    catch (e) { console.error("sidecar move failed", swap, e); }
+  }
+}

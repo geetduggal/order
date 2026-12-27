@@ -6,6 +6,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { AgentAttachment } from "./chat-attach";
 
 // ---- API keys + provider selection (same localStorage pattern as TTS keys) --
 // Multiple providers share the OpenAI Chat Completions API (OpenAI, xAI Grok,
@@ -99,13 +100,14 @@ export function newChat(dirRel: string, title?: string): Promise<string> {
  *  `onAgentStream`; the resolved value is the final assistant text.
  *  `alreadyRecorded` = the user's message was already written to the record
  *  (voice capture-first), so this turn must NOT write it again. */
-export function runTurn(chatPath: string, userText: string, opts?: { alreadyRecorded?: boolean }): Promise<TurnResult> {
+export function runTurn(chatPath: string, userText: string, opts?: { alreadyRecorded?: boolean; attachments?: AgentAttachment[] }): Promise<TurnResult> {
   return invoke<TurnResult>("agent_turn", {
     apiKey: getAgentKey(),
     chatPath,
     createDir: null,
     title: null,
     userText,
+    attachments: opts?.attachments && opts.attachments.length ? opts.attachments : null,
     recordUser: !opts?.alreadyRecorded,
     ...agentModelArgs(),
   });

@@ -405,6 +405,35 @@ pub fn vault_import_files(
     Ok(written)
 }
 
+/// An external file read for the chat composer's drag-and-drop. Returns the
+/// base64 bytes so the frontend can rebuild a `File` and run it through the same
+/// normalisation path as a picked/pasted file. Capped to keep a stray huge drop
+/// from exhausting memory.
+#[derive(serde::Serialize)]
+pub struct DroppedFile {
+    pub name: String,
+    pub data_b64: String,
+}
+
+const MAX_DROPPED_BYTES: u64 = 64 * 1024 * 1024; // 64 MiB
+
+#[tauri::command]
+pub fn read_path_b64(path: String) -> Result<DroppedFile, String> {
+    let p = PathBuf::from(&path);
+    let meta = fs::metadata(&p).map_err(|e| format!("stat {path}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("not a file: {path}"));
+    }
+    if meta.len() > MAX_DROPPED_BYTES {
+        return Err(format!("file too large ({} MiB max)", MAX_DROPPED_BYTES / 1024 / 1024));
+    }
+    let bytes = fs::read(&p).map_err(|e| format!("read {path}: {e}"))?;
+    use base64::Engine;
+    let data_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+    Ok(DroppedFile { name, data_b64 })
+}
+
 #[derive(serde::Serialize)]
 pub struct Stat {
     pub mtime: u64,
