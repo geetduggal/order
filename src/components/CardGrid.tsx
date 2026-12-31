@@ -3305,6 +3305,15 @@ export function CardGrid() {
     const hhmmss = `${time.replace(":", "")} ${String(seconds).padStart(2, "0")}`;
     const folderRef = folder || messagesFolderRef.current || mostRecentFolderRef.current
       || frontierFolderRef.current || homeFolderRef.current || null;
+    // A lone image with no message text drops in as its own dated image note, so
+    // it renders full-size in the thread like any other image — not wrapped in an
+    // "Attachment" message with a small embed. (Multiple files, or an image sent
+    // with text, still group under one message via the shared timestamp.)
+    if (!text.trim() && files.length === 1 && files[0].type.startsWith("image/")
+        && folderRef && noteDirByRef(folderRef)) {
+      await addImagesToFolder(folderRef, files);
+      return;
+    }
     try {
       const root = await vaultRoot();
       const dir = (folderRef && noteDirByRef(folderRef)) || root;
@@ -3337,7 +3346,7 @@ export function CardGrid() {
       }, { open: false, body });
       await reloadNotes();
     } catch (e) { console.error("compose with attachments failed:", e); }
-  }, [quickCapture, reloadNotes]);
+  }, [quickCapture, reloadNotes, addImagesToFolder]);
 
   // ---- App-icon badge: count of events on the upcoming (or current) Saturday
   // in the Week Hub folder. Opt-in (Settings), updated as often as the app can

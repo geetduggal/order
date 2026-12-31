@@ -17,16 +17,18 @@ import { isIosSync } from "../lib/vault";
 import { vaultFs } from "../lib/vault-fs";
 import {
   approve, cancelTurn, getAgentKey, onAgentStream, runTurn, recordUser,
+  getAgentProvider, getAgentModelFor, setAgentModelFor, getAgentModel, ANTHROPIC_MODELS,
   type AgentEvent, type ApprovalItem,
 } from "../lib/agent";
 import { micSupported, onLevel, onSttState, onPartial, inputName, startListenLoop, stopListenLoop, onUtterance, setForeground, voiceConvoStart, voiceConvoStop, outputIsSpeaker, voiceTrace } from "../lib/voice";
-import { speak, stopSpeaking, speakableFromMarkdown, getSavedVoice, saveVoice, getSavedRate, ttsSupported, getOpenaiKey, getVoices, createStreamSpeaker, voiceKeepaliveBegin, voiceKeepaliveEnd, cloudVoiceConfig, type StreamSpeaker, type TtsVoice } from "../lib/tts";
+import { speak, stopSpeaking, speakableFromMarkdown, getSavedVoice, saveVoice, getSavedRate, ttsSupported, getOpenaiKey, getVoices, createStreamSpeaker, voiceKeepaliveBegin, voiceKeepaliveEnd, cloudVoiceConfig, voiceEngine, type StreamSpeaker, type TtsVoice } from "../lib/tts";
 import { getSttEngine } from "../lib/voice";
 import { useTextScale } from "../lib/text-scale";
 import { playEarcon } from "../lib/earcon";
 import { recordChat, recordDictation, getChatUsage, addChatUsage, chatCostOf, chatUsageDetail, formatUSD, type ChatUsage } from "../lib/usage";
 import { listen } from "@tauri-apps/api/event";
-import { Send, Volume2, Square, Wrench, AlertTriangle, Sparkles, Mic, Keyboard, Loader2, ChevronDown, Paperclip, X, Camera } from "lucide-react";
+import { Send, Volume2, Square, Wrench, AlertTriangle, Sparkles, Mic, Keyboard, Loader2, ChevronDown, Paperclip, X, Camera, ExternalLink } from "lucide-react";
+import { openExternalUrl } from "../lib/open-external";
 
 interface Turn {
   role: "user" | "agent";
@@ -156,6 +158,18 @@ function b64ToFile(b64: string, name: string): File {
 
 const THINKING_PHRASES = ["Thinking…", "One sec…", "Let me think…", "Working on it…", "Mulling it over…", "On it…", "Hmm, let me see…", "Digging in…"];
 
+// Where each cloud provider's funds/billing page lives. Providers DON'T expose a
+// remaining-balance API (Anthropic + OpenAI are console-only), so the toolbar
+// links straight to the real page rather than inventing a number. The in-chat
+// figure beside it is Order's own spend ESTIMATE, labelled as such.
+const PROVIDER_BILLING: Record<string, { label: string; url: string }> = {
+  anthropic: { label: "Anthropic", url: "https://platform.claude.com/spending/billing" },
+  openai: { label: "OpenAI", url: "https://platform.openai.com/settings/organization/billing/overview" },
+  grok: { label: "xAI", url: "https://console.x.ai" },
+  eleven: { label: "ElevenLabs", url: "https://elevenlabs.io/app/subscription" },
+  unreal: { label: "Unreal", url: "https://unrealspeech.com/dashboard" },
+};
+
 export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
   const rel = useMemo(() => toVaultRel(path), [path]);
   // The chat's folder (vault-relative), for resolving `![[image]]` embeds.
@@ -191,6 +205,9 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
   const [micName, setMicName] = useState<string | null>(null);
   const [voices, setVoices] = useState<TtsVoice[]>([]);
   const [voiceURI, setVoiceURI] = useState<string>(() => getSavedVoice());
+  // Inline model picker (Anthropic): writes the per-provider model localStorage
+  // that runTurn reads fresh each turn, so a change takes effect on the next send.
+  const [modelId, setModelId] = useState<string>(() => getAgentModelFor("anthropic"));
   const [chatUsage, setChatUsage] = useState<ChatUsage>(() => getChatUsage(rel));
   const [loadedChats, setLoadedChats] = useState<string[]>([]);
   const [contextOpen, setContextOpen] = useState(false);
@@ -368,6 +385,13 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
   }, []);
 
   useEffect(() => { if (autoFocus && typing) taRef.current?.focus(); }, [autoFocus, typing]);
+  // Auto-grow the composer with its content, up to the CSS max-height.
+  useEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${ta.scrollHeight}px`;
+  }, [input, typing]);
 
   // Which mic is live — refreshed on mount so the user can tell headphones from
   // the built-in mic before they start (and again each time listening begins).
@@ -877,7 +901,19 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
   useEffect(() => {
     if (mode === "thinking") setThinkingPhrase(THINKING_PHRASES[Math.floor(Math.random() * THINKING_PHRASES.length)]);
   }, [mode]);
-  const hasUsage = chatUsage.anthropicTurns > 0 || chatUsage.whisperSeconds > 0 || chatUsage.nativeSeconds > 0;
+  // Which cloud vendors THIS chat actually billed → the toolbar's billing links.
+  // The agent LLM bills the currently-selected provider (Anthropic unless
+  // switched); dictation (Whisper) and TTS can add OpenAI / ElevenLabs on top.
+  const cloudLinks = useMemo(() => {
+    // Per-chat usage records the LLM turns + Whisper dictation; TTS isn't tracked
+    // per-chat, so the speech provider comes from the current voice engine.
+    const active = chatUsage.anthropicTurns > 0 || chatUsage.whisperSeconds > 0;
+    const providers = new Set<string>();
+    if (chatUsage.anthropicTurns > 0) { const p = getAgentProvider(); if (p !== "local") providers.add(p); }
+    if (chatUsage.whisperSeconds > 0) providers.add("openai");          // dictation = OpenAI Whisper
+    if (active) { const tts = voiceEngine(getSavedVoice()); if (tts === "openai" || tts === "eleven" || tts === "unreal") providers.add(tts); }
+    return [...providers].filter((p) => PROVIDER_BILLING[p]).map((p) => ({ provider: p, ...PROVIDER_BILLING[p] }));
+  }, [chatUsage]);
   const busy = mode === "thinking" || mode === "transcribing";
   const hint = agentActive ? " · tap or Interrupt to cut in" : "";
   const statusLabel =
@@ -889,10 +925,23 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
 
   return (
     <div ref={chatRootRef} className={`order-chat${dropHover ? " is-drop-hover" : ""}`} style={{ "--text-scale": textScale } as CSSProperties}>
-      {/* Running cost for THIS chat (agent + dictation). Estimate. */}
-      {hasUsage && (
-        <div className="order-chat-cost" title={`This chat · ${chatUsageDetail(chatUsage)}${chatUsage.nativeSeconds > 0 ? " · on-device is free" : ""} · estimated`}>
-          ~{formatUSD(chatCost)}
+      {/* Cloud toolbar — only when this chat actually used a paid provider.
+          Providers don't expose a funds-remaining API, so each chip links to the
+          real billing page; the leading figure is Order's own spend estimate. */}
+      {cloudLinks.length > 0 && (
+        <div className="order-chat-toolbar">
+          {chatCost > 0 && (
+            <span className="order-chat-spend" title={`Estimated spend this chat · ${chatUsageDetail(chatUsage)}${chatUsage.nativeSeconds > 0 ? " · on-device is free" : ""}`}>
+              ~{formatUSD(chatCost)} <span className="order-chat-spend-tag">est.</span>
+            </span>
+          )}
+          {cloudLinks.map((l) => (
+            <button key={l.provider} type="button" className="order-chat-bill"
+              onClick={() => openExternalUrl(l.url)}
+              title={`Open ${l.label} billing — check your balance / add funds`}>
+              {l.label} <ExternalLink size={12} />
+            </button>
+          ))}
         </div>
       )}
       {/* Persistent state signal — always visible at the top, whatever is
@@ -1088,12 +1137,6 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
             </div>
           )}
           <div className="order-chat-input">
-            {canVoice && (
-              <button type="button" className="order-chat-to-voice" onPointerDown={(e) => { e.preventDefault(); setTyping(false); }}
-                title="Back to voice" aria-label="Back to voice">
-                <Mic size={16} />
-              </button>
-            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -1102,25 +1145,15 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
               style={{ display: "none" }}
               onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }}
             />
-            <button type="button" className="order-chat-attach-btn" onClick={() => fileInputRef.current?.click()} disabled={!hasKey}
-              title="Attach images, PDFs, or text files to analyse" aria-label="Attach files">
-              <Paperclip size={16} />
-            </button>
             {isIosSync() && (
-              <>
-                <input
-                  ref={cameraInputRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  style={{ display: "none" }}
-                  onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }}
-                />
-                <button type="button" className="order-chat-attach-btn" onClick={() => cameraInputRef.current?.click()} disabled={!hasKey}
-                  title="Take a photo to analyse" aria-label="Take a photo">
-                  <Camera size={16} />
-                </button>
-              </>
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                style={{ display: "none" }}
+                onChange={(e) => { addFiles(Array.from(e.target.files ?? [])); e.target.value = ""; }}
+              />
             )}
             <textarea
               ref={taRef}
@@ -1131,10 +1164,41 @@ export function ChatSurface({ path, autoFocus, onMaybeTitle }: Props) {
               placeholder={hasKey ? "Message the agent…  (⌘↵ to send)" : "Add an Anthropic API key in Settings first"}
               rows={2}
             />
-            <button type="button" className="order-chat-send" onClick={sendTyped}
-              disabled={busy || preparing || (!input.trim() && pending.length === 0)} title="Send (⌘↵)">
-              {preparing ? <Loader2 size={16} className="order-spin" /> : <Send size={16} />}
-            </button>
+            <div className="order-chat-input-bar">
+              <div className="order-chat-input-tools">
+                {canVoice && (
+                  <button type="button" className="order-chat-to-voice" onPointerDown={(e) => { e.preventDefault(); setTyping(false); }}
+                    title="Back to voice" aria-label="Back to voice">
+                    <Mic size={18} />
+                  </button>
+                )}
+                <button type="button" className="order-chat-attach-btn" onClick={() => fileInputRef.current?.click()} disabled={!hasKey}
+                  title="Attach images, PDFs, or text files to analyse" aria-label="Attach files">
+                  <Paperclip size={18} />
+                </button>
+                {isIosSync() && (
+                  <button type="button" className="order-chat-attach-btn" onClick={() => cameraInputRef.current?.click()} disabled={!hasKey}
+                    title="Take a photo to analyse" aria-label="Take a photo">
+                    <Camera size={18} />
+                  </button>
+                )}
+              </div>
+              <div className="order-chat-input-right">
+                {getAgentProvider() === "anthropic" ? (
+                  <label className="order-chat-model" title="Claude model the agent uses">
+                    <select value={modelId} onChange={(e) => { setModelId(e.target.value); setAgentModelFor("anthropic", e.target.value); }}>
+                      {ANTHROPIC_MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                    </select>
+                  </label>
+                ) : (
+                  <span className="order-chat-model is-static" title="Set the model in Settings">{getAgentModel() || "default"}</span>
+                )}
+                <button type="button" className="order-chat-send" onClick={sendTyped}
+                  disabled={busy || preparing || (!input.trim() && pending.length === 0)} title="Send (⌘↵)">
+                  {preparing ? <Loader2 size={18} className="order-spin" /> : <Send size={18} />}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

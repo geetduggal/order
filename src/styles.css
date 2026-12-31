@@ -8484,13 +8484,13 @@ body.is-tile-dragging * {
 
 /* ---- Agent chat surface (.chat.md cards) -------------------------------- */
 .order-chat { display: flex; flex-direction: column; height: 100%; min-height: 320px; gap: 0; }
-.order-chat-scroll { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; min-width: 0; padding: 4px 2px 8px; display: flex; flex-direction: column; gap: 14px; }
+.order-chat-scroll { flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; min-width: 0; padding: 4px 2px 8px; display: flex; flex-direction: column; gap: 16px; font-size: calc(16px * var(--text-scale, 1)); line-height: 1.55; }
 .order-chat-empty { margin: auto; text-align: center; color: var(--ink-faint); display: flex; flex-direction: column; align-items: center; gap: 8px; opacity: 0.85; }
 .order-chat-empty p { max-width: 34ch; font-size: 0.92rem; line-height: 1.4; }
 .order-chat-turn { display: flex; flex-direction: column; gap: 6px; }
 .order-chat-user { align-items: flex-end; }
 .order-chat-agent { align-items: flex-start; }
-.order-chat-bubble { position: relative; max-width: 88%; padding: 9px 13px; border-radius: 14px; border: 1px solid var(--card-border); }
+.order-chat-bubble { position: relative; max-width: 92%; padding: 10px 14px; border-radius: 16px; border: 1px solid var(--card-border); }
 .order-chat-user .order-chat-bubble { background: color-mix(in srgb, var(--coral) 12%, var(--card-bg)); border-color: color-mix(in srgb, var(--coral) 30%, transparent); border-bottom-right-radius: 4px; }
 .order-chat-agent .order-chat-bubble { background: var(--card-bg); border-bottom-left-radius: 4px; }
 .order-chat-text { white-space: pre-wrap; word-break: break-word; line-height: 1.5; font-size: 0.95rem; color: var(--ink); }
@@ -8520,16 +8520,26 @@ body.is-tile-dragging * {
 .order-chat-btn:hover { filter: brightness(1.05); }
 
 /* Composer */
-.order-chat-input { display: flex; gap: 8px; align-items: flex-end; padding-top: 8px; border-top: 1px solid var(--card-border); }
-.order-chat-input textarea { flex: 1 1 auto; resize: none; border: 1px solid var(--card-border); border-radius: 10px; background: var(--card-bg); color: var(--ink); padding: 9px 11px; font: inherit; font-size: calc(15px * var(--text-scale, 1)); line-height: 1.5; }
-.order-chat-input textarea:focus { outline: none; border-color: color-mix(in srgb, var(--coral) 50%, var(--card-border)); }
-.order-chat-send { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 10px; border: none; background: var(--coral); color: var(--on-coral, #fff); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+/* Composer: a single rounded card — roomy full-width textarea on top, a control
+   bar (attach/camera/mic · model · send) beneath. Gives the input the whole width
+   instead of squeezing it between buttons (the old cramped-box problem). */
+.order-chat-input { display: flex; flex-direction: column; gap: 6px; align-items: stretch; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--card-border); border-radius: 18px; background: var(--card-bg); }
+.order-chat-input:focus-within { border-color: color-mix(in srgb, var(--coral) 45%, var(--card-border)); }
+.order-chat-input textarea { width: 100%; resize: none; border: 0; background: transparent; color: var(--ink); padding: 2px 4px; font: inherit; font-size: calc(16px * var(--text-scale, 1)); line-height: 1.5; min-height: calc(1.5em * 2); max-height: 42vh; }
+.order-chat-input textarea:focus { outline: none; }
+.order-chat-input-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.order-chat-input-tools { display: flex; align-items: center; gap: 2px; }
+.order-chat-input-right { display: flex; align-items: center; gap: 8px; }
+.order-chat-model select { font: inherit; font-size: 12.5px; font-weight: 600; color: var(--ink-faint); background: transparent; border: 1px solid var(--card-border); border-radius: 999px; padding: 4px 10px; cursor: pointer; appearance: none; -webkit-appearance: none; }
+.order-chat-model select:hover { color: var(--ink); border-color: color-mix(in srgb, var(--coral) 45%, var(--card-border)); }
+.order-chat-model.is-static { font-size: 12.5px; font-weight: 600; color: var(--ink-faint); padding: 0 4px; }
+.order-chat-send { flex: 0 0 auto; width: 38px; height: 38px; border-radius: 50%; border: none; background: var(--coral); color: var(--on-coral, #fff); display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .order-chat-send:disabled { opacity: 0.4; cursor: default; }
 
 /* ---- Chat composer: attachments ---------------------------------------- */
 .order-chat-compose { display: flex; flex-direction: column; gap: 6px; }
-.order-chat-attach-btn { flex: 0 0 auto; width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--card-border); background: var(--card-bg); color: var(--ink-faint); display: flex; align-items: center; justify-content: center; cursor: pointer; }
-.order-chat-attach-btn:hover:not(:disabled) { color: var(--coral); border-color: color-mix(in srgb, var(--coral) 50%, var(--card-border)); }
+.order-chat-attach-btn { flex: 0 0 auto; width: 38px; height: 38px; border-radius: 50%; border: 0; background: transparent; color: var(--ink-faint); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.order-chat-attach-btn:hover:not(:disabled) { color: var(--coral); background: color-mix(in srgb, var(--coral) 10%, transparent); }
 .order-chat-attach-btn:disabled { opacity: 0.4; cursor: default; }
 .order-chat-attach-strip { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 2px 0; }
 .order-chat-attach-chip { position: relative; display: flex; align-items: center; max-width: 180px; border-radius: 9px; border: 1px solid var(--card-border); background: var(--card-bg); overflow: hidden; }
@@ -8621,7 +8631,14 @@ body.is-tile-dragging * {
 .settings-reset-usage:hover { color: var(--ink); border-color: var(--ink-faint); }
 
 /* Per-chat running cost chip (top-right of the chat surface). */
-.order-chat-cost { position: absolute; top: 4px; right: 6px; z-index: 6; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink-faint); background: color-mix(in srgb, var(--bg-elev) 82%, transparent); border: 1px solid var(--card-border); border-radius: 999px; padding: 2px 8px; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); cursor: default; }
+/* Cloud toolbar at the top of a chat — the spend estimate plus a billing link
+   per provider the chat used. Right-aligned, quiet, wraps if it must. */
+.order-chat-toolbar { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin: 2px 2px 6px; }
+.order-chat-spend { font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink-faint); background: color-mix(in srgb, var(--bg-elev) 82%, transparent); border: 1px solid var(--card-border); border-radius: 999px; padding: 2px 9px; cursor: default; }
+.order-chat-spend-tag { font-weight: 500; opacity: 0.6; font-size: 10px; text-transform: uppercase; letter-spacing: 0.4px; }
+.order-chat-bill { display: inline-flex; align-items: center; gap: 4px; font: inherit; font-size: 11.5px; font-weight: 600; color: var(--ink-faint); background: transparent; border: 1px solid var(--card-border); border-radius: 999px; padding: 2px 9px; cursor: pointer; }
+.order-chat-bill:hover { color: var(--coral); border-color: color-mix(in srgb, var(--coral) 45%, var(--card-border)); }
+.order-chat-bill svg { opacity: 0.7; }
 
 /* Chat devices row: mic (input) left, voice (output) right. */
 .order-chat-devices { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 2px 2px; font-size: 11.5px; color: var(--ink-faint); }
@@ -8678,8 +8695,8 @@ body.is-tile-dragging * {
 .order-chat-jump { position: absolute; right: 12px; bottom: 96px; z-index: 7; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--card-border); background: var(--bg-elev); color: var(--ink); display: flex; align-items: center; justify-content: center; cursor: pointer; box-shadow: 0 3px 12px rgba(0,0,0,0.14); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
 .order-chat-jump:hover { color: var(--coral); }
 /* Subtle inline mic toggle in the composer (keyboard mode → back to voice). */
-.order-chat-to-voice { flex: 0 0 auto; width: 34px; height: 34px; align-self: flex-end; margin-bottom: 3px; border-radius: 9px; border: 1px solid var(--card-border); background: var(--card-bg); color: var(--ink-faint); display: flex; align-items: center; justify-content: center; cursor: pointer; }
-.order-chat-to-voice:hover { color: var(--coral); border-color: var(--coral); }
+.order-chat-to-voice { flex: 0 0 auto; width: 38px; height: 38px; border-radius: 50%; border: 0; background: transparent; color: var(--ink-faint); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.order-chat-to-voice:hover { color: var(--coral); background: color-mix(in srgb, var(--coral) 10%, transparent); }
 
 /* Live partial transcript bubble (on-device, while you speak). */
 .order-chat-bubble.order-chat-partial { opacity: 0.72; border-style: dashed; }
@@ -9026,6 +9043,26 @@ body.settings-open { overflow: hidden; }
   .msg-col-detail.is-fullscreen .messages-detail-head,
   .msg-col-takeover.is-fullscreen .messages-head,
   .msg-col-takeover.is-fullscreen .messages-detail-head { padding-top: calc(8px + max(env(safe-area-inset-top), 28px)); }
+  /* The Surface Duo (folded outer screen) reports a large safe-area-inset-right
+     for a system rail that is mostly empty — insetting the whole surface by it
+     wasted ~a third of the width (the chat/composer stopped well short of the
+     right edge). Fill the screen instead, and pad only the TOP-RIGHT controls
+     (header buttons + the chat cost pill) so they still clear the status/overlay
+     that floats in that corner. Portrait phones report inset-right: 0, so this
+     is a no-op there. */
+  .msg-col-detail.is-fullscreen,
+  .msg-col-takeover.is-fullscreen { right: 0; }
+  .msg-col-detail.is-fullscreen .messages-detail-head,
+  .msg-col-detail.is-fullscreen .messages-head,
+  .msg-col-takeover.is-fullscreen .messages-head,
+  .msg-col-takeover.is-fullscreen .messages-detail-head { padding-right: calc(10px + env(safe-area-inset-right)); }
+  /* Same reclaim for the non-fullscreen columns (folder list + thread + their
+     composer): .messages-view padded the WHOLE surface by that big inset, so the
+     thread cards, message rows and composer all stopped a third short. Fill the
+     width; pad only the column headers so their right-edge controls clear the
+     top-right overlay (the clock/wifi that floats in that corner). */
+  .messages-view { padding-right: 0; }
+  .messages-head { padding-right: calc(12px + env(safe-area-inset-right)); }
 }
 .msg-col-detail.is-fullscreen .messages-detail-body { padding-bottom: 8px; scroll-padding-bottom: 16px; }
 /* A note opened on its own reads like a full page: the card fills the width,

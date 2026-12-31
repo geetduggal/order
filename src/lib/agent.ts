@@ -26,6 +26,15 @@ export const AGENT_DEFAULT_MODEL: Record<AgentProvider, string> = {
   anthropic: "", openai: "gpt-4o", grok: "grok-2-latest", local: "",
 };
 
+/** Curated Anthropic models for the in-chat picker. "" keeps the Rust default
+ *  (claude-sonnet-5); the rest name the current Claude 5 family explicitly. */
+export const ANTHROPIC_MODELS: { id: string; label: string }[] = [
+  { id: "", label: "Default" },
+  { id: "claude-opus-5-5", label: "Opus" },
+  { id: "claude-sonnet-5-5", label: "Sonnet" },
+  { id: "claude-haiku-5-5", label: "Haiku" },
+];
+
 export function getAgentProvider(): AgentProvider {
   const p = lsGet(PROVIDER_KEY);
   return (AGENT_PROVIDERS as string[]).includes(p) ? (p as AgentProvider) : "anthropic";
